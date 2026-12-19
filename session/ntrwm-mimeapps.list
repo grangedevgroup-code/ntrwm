@@ -1,0 +1,14 @@
+[Default Applications]
+inode/directory=org.kde.dolphin.desktop;org.gnome.Nautilus.desktop;thunar.desktop;nemo.desktop;caja.desktop;pcmanfm-qt.desktop;pcmanfm.desktop
+text/plain=org.kde.kate.desktop;org.kde.kwrite.desktop;org.gnome.TextEditor.desktop;org.gnome.gedit.desktop;org.xfce.mousepad.desktop;featherpad.desktop;l3afpad.desktop
+image/png=org.kde.gwenview.desktop;org.gnome.Loupe.desktop;org.gnome.eog.desktop;org.xfce.ristretto.desktop;lximage-qt.desktop;imv.desktop
+image/jpeg=org.kde.gwenview.desktop;org.gnome.Loupe.desktop;org.gnome.eog.desktop;org.xfce.ristretto.desktop;lximage-qt.desktop;imv.desktop
+image/gif=org.kde.gwenview.desktop;org.gnome.Loupe.desktop;org.gnome.eog.desktop;org.xfce.ristretto.desktop;lximage-qt.desktop;imv.desktop
+image/bmp=org.kde.gwenview.desktop;org.gnome.Loupe.desktop;org.gnome.eog.desktop;org.xfce.ristretto.desktop;lximage-qt.desktop;imv.desktop
+image/webp=org.kde.gwenview.desktop;org.gnome.Loupe.desktop;org.gnome.eog.desktop;org.xfce.ristretto.desktop;lximage-qt.desktop;imv.desktop
+image/tiff=org.kde.gwenview.desktop;org.gnome.Loupe.desktop;org.gnome.eog.desktop;org.xfce.ristretto.desktop;lximage-qt.desktop;imv.desktop
+image/svg+xml=org.kde.gwenview.desktop;org.gnome.Loupe.desktop;org.gnome.eog.desktop;org.inkscape.Inkscape.desktop
+application/pdf=org.kde.okular.desktop;org.gnome.Papers.desktop;org.gnome.Evince.desktop;xreader.desktop;atril.desktop;org.pwmt.zathura.desktop;firefox.desktop
+application/zip=org.kde.ark.desktop;org.gnome.FileRoller.desktop;xarchiver.desktop;engrampa.desktop;lxqt-archiver.desktop
+application/x-tar=org.kde.ark.desktop;org.gnome.FileRoller.desktop;xarchiver.desktop;engrampa.desktop;lxqt-archiver.desktop
+application/x-7z-compressed=org.kde.ark.desktop;org.gnome.FileRoller.desktop;xarchiver.desktop;engrampa.desktop;lxqt-archiver.desktop

@@ -28,6 +28,8 @@ ntrwm --nested
 - Taskbar on any side of the screen, with pinned programs
 - Tray panel with Wi-Fi, Bluetooth, sound devices, volume, microphone, brightness, power mode, clipboard history, notifications and a calendar
 - A switch that blocks sleep and screen locking
+- Night light with a strength and a schedule
+- A calendar with events and reminders, saved in `~/.local/share/ntrwm/calendar.ics`
 - Desktop files with open with, cut, copy, paste, rename, delete and properties
 - A New menu with about 60 file types, from Word documents and pictures to archives and scripts
 - A level on the screen while volume, microphone or brightness change
@@ -54,7 +56,7 @@ ntrwm --nested
 | Super+T | Open a terminal |
 | Super+B | Open the web browser |
 | Super+I | Settings |
-| Super+A | Sound |
+| Super+A | Quick settings, or sound in the styles without them |
 | Super+N | Notifications and calendar |
 | Super+V | Clipboard history |
 | Super+P | Display |

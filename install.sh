@@ -170,6 +170,7 @@ main() {
     sudo install -Dm755 session/ntrwm-session /usr/local/bin/ntrwm-session
     sudo install -Dm644 session/ntrwm.desktop /usr/share/wayland-sessions/ntrwm.desktop
     sudo install -Dm644 session/ntrwm-portals.conf /usr/share/xdg-desktop-portal/ntrwm-portals.conf
+    sudo install -Dm644 session/ntrwm-mimeapps.list /usr/share/applications/ntrwm-mimeapps.list
     install_icons
     start_services
     xdg-user-dirs-update

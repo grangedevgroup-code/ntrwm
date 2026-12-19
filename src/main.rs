@@ -1,6 +1,7 @@
 //! A Wayland window manager with a classic desktop built in.
 
 mod action;
+mod agenda;
 mod apps;
 mod arrange;
 mod backend;
@@ -17,6 +18,7 @@ mod idle;
 mod input;
 mod lock;
 mod new_files;
+mod night_light;
 mod outputs;
 mod render;
 mod services;

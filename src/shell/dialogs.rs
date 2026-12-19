@@ -1,11 +1,13 @@
 //! The dialogs of the desktop and what their buttons do.
 
-use std::{fs, path::PathBuf};
+use std::{fs, io, path::PathBuf};
 
 use smithay::{input::keyboard::Keysym, output::Mode};
 
 use crate::{
     action::{Action, PowerCommand},
+    agenda::{Event, parse_time},
+    clock::{self, CalendarView, Day},
     config::{Config, home_folder},
     state::Rwm,
     ui::{
@@ -72,6 +74,14 @@ mod rename {
     pub const OK: usize = 3;
 }
 
+/// Control numbers of the dialog for a calendar event.
+mod event {
+    pub const TITLE: usize = 2;
+    pub const TIME: usize = 4;
+    pub const OK: usize = 6;
+    pub const DELETE: usize = 8;
+}
+
 /// Control numbers of the dialog that empties the trash.
 mod trash {
     pub const YES: usize = 0;
@@ -117,6 +127,7 @@ pub enum DialogKind {
     WifiPassword(String),
     Rename(PathBuf),
     Shortcut,
+    Event(Event),
     EmptyTrash,
     Message,
 }
@@ -265,6 +276,53 @@ impl Rwm {
             button("Cancel", (298, 80)),
         ];
         self.open_dialog(DialogKind::Shortcut, "New Shortcut", "link", (396, 118), controls);
+    }
+
+    pub fn ask_event(&mut self, event: Event) {
+        let is_new = event.id == 0;
+        let time = event.minute.map(|minute| clock::minute_label(minute, self.config.clock_24_hours));
+        let mut controls = vec![
+            icon("calendar"),
+            label("Event:", (62, 18), (60, 20)),
+            Control::new(Widget::text(&event.title), (126, 16), (256, 24)),
+            label("Time:", (62, 50), (60, 20)),
+            Control::new(Widget::text(&time.unwrap_or_default()), (126, 48), (90, 24)),
+            label("Empty for the whole day", (226, 50), (160, 20)),
+            button("OK", (208, 90)),
+            button("Cancel", (298, 90)),
+        ];
+        if !is_new {
+            controls.push(button("Delete", (14, 90)));
+        }
+        let title = event.day.label();
+        self.open_dialog(DialogKind::Event(event), &title, "calendar", (396, 128), controls);
+    }
+
+    /// Saves what was typed for an event, and explains what is wrong with it otherwise.
+    fn save_event(&mut self, mut event: Event, title: &str, time: &str) {
+        if title.is_empty() {
+            self.show_message("error", "Calendar", "Type what the event is.");
+            return;
+        }
+        event.title = title.to_owned();
+        event.minute = parse_time(time);
+        if event.minute.is_none() && !time.is_empty() {
+            self.show_message("error", "Calendar", "Type the time like 15:30 or 3:30 PM.");
+            return;
+        }
+        let day = event.day;
+        let saved = self.shell.agenda.set(event);
+        self.event_changed(saved, day);
+    }
+
+    /// Closes the dialog and shows the day of the event again.
+    fn event_changed(&mut self, saved: io::Result<()>, day: Day) {
+        self.close_dialog();
+        self.open_page(self.clock_page());
+        self.shell.calendar = CalendarView::on(day);
+        if let Err(error) = saved {
+            self.show_message("error", "Calendar", &format!("The calendar could not be saved.\n{error}"));
+        }
     }
 
     pub fn ask_empty_trash(&mut self) {
@@ -417,6 +475,19 @@ impl Rwm {
                     Err(problem) => self.show_message("error", "New Shortcut", &problem),
                 }
             }
+            DialogKind::Event(event) if control == event::OK => {
+                let (title, time) = (
+                    dialog.text(event::TITLE).trim().to_owned(),
+                    dialog.text(event::TIME).trim().to_owned(),
+                );
+                let event = event.clone();
+                self.save_event(event, &title, &time);
+            }
+            DialogKind::Event(event) if control == event::DELETE => {
+                let (id, day) = (event.id, event.day);
+                let saved = self.shell.agenda.remove(id);
+                self.event_changed(saved, day);
+            }
             DialogKind::EmptyTrash if control == trash::YES => {
                 self.close_dialog();
                 self.empty_trash();
@@ -426,6 +497,7 @@ impl Rwm {
             | DialogKind::WifiPassword(_)
             | DialogKind::Rename(_)
             | DialogKind::Shortcut
+            | DialogKind::Event(_)
             | DialogKind::EmptyTrash
             | DialogKind::Message => self.close_dialog(),
         }

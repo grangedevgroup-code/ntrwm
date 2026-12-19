@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     action::{Action, Page},
-    clock::Month,
+    clock::{Day, Month},
 };
 
 const WIDTH_PX: i32 = 372;
@@ -19,6 +19,7 @@ const TAB_PX: i32 = 44;
 const PADDING_PX: i32 = 14;
 const MARGIN_PX: i32 = 8;
 const CALENDAR_ROW_PX: i32 = 26;
+const CALENDAR_TITLE_PX: i32 = 32;
 /// Color of the date on a dark panel.
 const LIGHT_BLUE: Color = Color(0x76B9ED);
 const TILES_PER_ROW: i32 = 3;
@@ -43,6 +44,27 @@ pub enum SliderKind {
     Speakers,
     Microphone,
     Brightness,
+    NightLight,
+}
+
+/// A month with its marks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CalendarPage {
+    pub month: Month,
+    pub today: Day,
+    pub selected: Day,
+    /// Days that have events.
+    pub marked: Vec<i32>,
+}
+
+impl CalendarPage {
+    fn day(&self, day: i32) -> Day {
+        Day {
+            year: self.month.year,
+            month: self.month.month,
+            day,
+        }
+    }
 }
 
 /// A button that shows and changes one setting.
@@ -81,7 +103,7 @@ pub enum Row {
         extra: Option<(&'static str, Action)>,
     },
     Button(String, Action),
-    Calendar(Month),
+    Calendar(CalendarPage),
     Tiles(Vec<Tile>),
     /// Title with an arrow back to the quick settings.
     Header(String),
@@ -112,9 +134,9 @@ impl Row {
             Row::Item { detail, .. } if detail.is_empty() => 36,
             Row::Item { .. } => 48,
             Row::Button(..) => 40,
-            Row::Calendar(month) => {
-                let weeks = (month.first_column + month.day_count + DAYS_PER_WEEK - 1) / DAYS_PER_WEEK;
-                (weeks + 1) * CALENDAR_ROW_PX + 10
+            Row::Calendar(page) => {
+                let weeks = (page.month.first_column + page.month.day_count + DAYS_PER_WEEK - 1) / DAYS_PER_WEEK;
+                CALENDAR_TITLE_PX + (weeks + 1) * CALENDAR_ROW_PX + 10
             }
         }
     }
@@ -129,6 +151,10 @@ pub enum FlyoutPart {
     Tile(usize, usize),
     TileMore(usize, usize),
     Back,
+    /// Row of the calendar and a day.
+    Day(usize, i32),
+    EarlierMonth,
+    LaterMonth,
     Slider(SliderKind),
     Mute(SliderKind),
     Background,
@@ -261,7 +287,15 @@ impl Flyout {
                 }
                 Row::Header(_) => self.parts.push((back_area(area), FlyoutPart::Back)),
                 Row::Footer { .. } => self.parts.push((footer_button(area), FlyoutPart::Row(index))),
-                Row::Title(_) | Row::Note(_) | Row::Calendar(_) | Row::Clock { .. } => {}
+                Row::Calendar(page) => {
+                    let (earlier, later) = month_arrows(area);
+                    self.parts.push((earlier, FlyoutPart::EarlierMonth));
+                    self.parts.push((later, FlyoutPart::LaterMonth));
+                    let days = 1..=page.month.day_count;
+                    self.parts
+                        .extend(days.map(|day| (day_area(area, &page.month, day), FlyoutPart::Day(index, day))));
+                }
+                Row::Title(_) | Row::Note(_) | Row::Clock { .. } => {}
             }
             y += height;
         }
@@ -304,6 +338,12 @@ impl Flyout {
             },
             FlyoutPart::Tile(row, index) => self.tile(row, index).map(|tile| tile.action.clone()),
             FlyoutPart::TileMore(row, index) => self.tile(row, index)?.page.map(Action::OpenPage),
+            FlyoutPart::Day(row, day) => match self.model.rows.get(row)? {
+                Row::Calendar(page) => Some(Action::SelectDay(page.day(day))),
+                _ => None,
+            },
+            FlyoutPart::EarlierMonth => Some(Action::TurnMonth(-1)),
+            FlyoutPart::LaterMonth => Some(Action::TurnMonth(1)),
             FlyoutPart::Back => Some(Action::OpenPage(Page::Quick)),
             FlyoutPart::Slider(_) | FlyoutPart::Mute(_) | FlyoutPart::Background => None,
         }
@@ -486,7 +526,7 @@ fn draw_row(canvas: &mut Canvas, painter: &Painter, area: Rect, row: &Row, index
             canvas.panel(button, if is_hovered { Edge::Pressed } else { Edge::Raised });
             canvas.text(label, button, TextStyle::new(text).aligned(Align::Center));
         }
-        Row::Calendar(month) => draw_calendar(canvas, area, month),
+        Row::Calendar(page) => draw_calendar(canvas, painter, area, page, hovered),
         Row::Tiles(tiles) => {
             for (tile_index, tile) in tiles.iter().enumerate() {
                 draw_setting_tile(canvas, painter, tile, tile_area(area, tile_index), (index, tile_index), hovered);
@@ -612,26 +652,65 @@ fn draw_knob(canvas: &mut Canvas, center: Point<i32, Logical>) {
     canvas.round_fill(knob, corner_px, if is_ten { palette.selection } else { palette.face_text });
 }
 
-fn draw_calendar(canvas: &mut Canvas, area: Rect, month: &Month) {
-    let palette = canvas.palette;
+/// Returns the cell of a calendar, where row zero has the names of the days.
+fn calendar_cell(area: Rect, column: i32, row: i32) -> Rect {
     let width = area.size.w / DAYS_PER_WEEK;
-    let cell = |column: i32, row: i32| {
-        let corner = area.loc + Point::from((column * width, row * CALENDAR_ROW_PX));
-        Rect::new(corner, (width, CALENDAR_ROW_PX).into())
-    };
+    let corner = area.loc + Point::from((column * width, CALENDAR_TITLE_PX + row * CALENDAR_ROW_PX));
+    Rect::new(corner, (width, CALENDAR_ROW_PX).into())
+}
+
+fn day_area(area: Rect, month: &Month, day: i32) -> Rect {
+    let place = month.first_column + day - 1;
+    calendar_cell(area, place % DAYS_PER_WEEK, 1 + place / DAYS_PER_WEEK)
+}
+
+/// Returns the buttons for the earlier and the later month.
+fn month_arrows(area: Rect) -> (Rect, Rect) {
+    const ARROW_PX: i32 = 28;
+    let later = area.loc + Point::from((area.size.w - ARROW_PX, 0));
+    let button = |corner| Rect::new(corner, (ARROW_PX, ARROW_PX).into());
+    (button(later - Point::from((ARROW_PX + 4, 0))), button(later))
+}
+
+fn draw_calendar(canvas: &mut Canvas, painter: &Painter, area: Rect, page: &CalendarPage, hovered: Option<FlyoutPart>) {
+    const MARK_PX: i32 = 4;
+    let palette = canvas.palette;
+    let corner_px = canvas.metrics.control_corner_px;
+    let title = Rect::new(area.loc, (area.size.w / 2, CALENDAR_TITLE_PX - 4).into());
+    canvas.text(&page.month.title, title, TextStyle::new(palette.face_text).bold());
+    let (earlier, later) = month_arrows(area);
+    for (button, icon, part) in [
+        (earlier, "back", FlyoutPart::EarlierMonth),
+        (later, "forward", FlyoutPart::LaterMonth),
+    ] {
+        if hovered == Some(part) {
+            canvas.round_fill(button, corner_px, palette.hover);
+        }
+        let arrow = painter.icons.built_in(icon, scaled(14, canvas.scale), palette.face_text);
+        canvas.bitmap(&arrow, button.loc + Point::from((7, 7)));
+    }
     for (column, name) in WEEKDAYS.iter().enumerate() {
         let style = TextStyle::new(palette.disabled_text).aligned(Align::Center);
-        canvas.text(name, cell(column as i32, 0), style);
+        canvas.text(name, calendar_cell(area, column as i32, 0), style);
     }
-    for day in 1..=month.day_count {
-        let place = month.first_column + day - 1;
-        let area = cell(place % DAYS_PER_WEEK, 1 + place / DAYS_PER_WEEK);
+    for day in 1..=page.month.day_count {
+        let cell = day_area(area, &page.month, day);
+        let face = Rect::new(cell.loc + Point::from((5, 1)), (cell.size.w - 10, cell.size.h - 2).into());
+        let is_hovered = matches!(hovered, Some(FlyoutPart::Day(_, hovered)) if hovered == day);
         let mut color = palette.face_text;
-        if day == month.today {
-            let mark = Rect::new(area.loc + Point::from((8, 1)), (area.size.w - 16, area.size.h - 2).into());
-            canvas.round_fill(mark, canvas.metrics.control_corner_px, palette.selection);
+        if page.day(day) == page.today {
+            canvas.round_fill(face, corner_px, palette.selection);
             color = palette.selection_text;
+        } else if is_hovered {
+            canvas.round_fill(face, corner_px, palette.hover);
         }
-        canvas.text(&day.to_string(), area, TextStyle::new(color).aligned(Align::Center));
+        if page.day(day) == page.selected {
+            canvas.outline(face, corner_px, color);
+        }
+        canvas.text(&day.to_string(), cell, TextStyle::new(color).aligned(Align::Center));
+        if page.marked.contains(&day) {
+            let corner = cell.loc + Point::from(((cell.size.w - MARK_PX) / 2, cell.size.h - MARK_PX - 3));
+            canvas.round_fill(Rect::new(corner, (MARK_PX, MARK_PX).into()), MARK_PX / 2, color);
+        }
     }
 }

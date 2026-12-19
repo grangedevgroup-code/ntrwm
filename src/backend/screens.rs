@@ -1,6 +1,6 @@
 //! Drives real screens, graphics cards and input devices.
 
-use std::{collections::HashMap, path::Path, time::Duration};
+use std::{collections::HashMap, num::NonZeroUsize, path::Path, time::Duration};
 
 use smithay::{
     backend::{
@@ -65,6 +65,7 @@ use tracing::{error, info, warn};
 use super::Backend;
 use crate::{
     config::{Display, Pointer},
+    night_light::{NEUTRAL, Warmth, gamma_table},
     render::ScreenElement,
     state::Rwm,
 };
@@ -126,6 +127,7 @@ pub struct ScreenBackend {
     /// False while another virtual terminal is shown.
     is_active: bool,
     is_off: bool,
+    warmth: Warmth,
 }
 
 impl ScreenBackend {
@@ -154,6 +156,7 @@ impl ScreenBackend {
             pointer_settings: state.config.pointer.clone(),
             is_active: true,
             is_off: false,
+            warmth: NEUTRAL,
         }));
         state.handle.insert_source(input, |event, _, state| {
             match &event {
@@ -301,6 +304,21 @@ impl ScreenBackend {
         }
     }
 
+    pub fn set_warmth(&mut self, warmth: Warmth) {
+        self.warmth = warmth;
+        self.apply_warmth();
+    }
+
+    fn apply_warmth(&self) {
+        for card in self.cards.values() {
+            for (crtc, screen) in &card.screens {
+                if let Err(error) = set_gamma(card.manager.device(), *crtc, self.warmth) {
+                    warn!(%error, name = screen.output.name(), "The colors of a screen could not be changed");
+                }
+            }
+        }
+    }
+
     fn resume(&mut self) {
         self.is_active = true;
         for card in self.cards.values_mut() {
@@ -313,6 +331,8 @@ impl ScreenBackend {
                 screen.needs_redraw = true;
             }
         }
+        // Another session may have changed the colors.
+        self.apply_warmth();
     }
 
     pub fn turn_off(&mut self) -> bool {
@@ -332,6 +352,7 @@ impl ScreenBackend {
             screen.drm_output.reset_buffers();
             screen.needs_redraw = true;
         }
+        self.apply_warmth();
     }
 
     /// Draws every screen that is due. Returns those that were drawn and whether their picture changed.
@@ -585,6 +606,9 @@ impl Rwm {
     pub fn apply_display_settings(&mut self, name: &str) {
         let saved = self.config.displays.get(name).cloned();
         let name = name.to_owned();
+        if let Backend::Nested(nested) = &self.backend {
+            nested.apply_scale(self.config.display_scale(&name).unwrap_or(1.0));
+        }
         self.with_screens(|state, screens| screens.apply_mode(state, &name, saved.as_ref()));
         self.outputs_changed();
     }
@@ -804,6 +828,15 @@ impl ScreenBackend {
             .change_current_state(Some(mode), None, Some(Scale::Fractional(scale)), None);
         screen.needs_redraw = true;
     }
+}
+
+fn set_gamma(device: &DrmDevice, crtc: crtc::Handle, warmth: Warmth) -> std::io::Result<()> {
+    let length = device.get_crtc(crtc)?.gamma_length();
+    let Some(length) = NonZeroUsize::new(length as usize) else {
+        return Err(std::io::ErrorKind::Unsupported.into());
+    };
+    let [red, green, blue] = warmth.map(|share| gamma_table(length, share));
+    device.set_gamma(crtc, &red, &green, &blue)
 }
 
 fn connector_name(connector: &connector::Info) -> String {

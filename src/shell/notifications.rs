@@ -24,6 +24,8 @@ use crate::{
     },
 };
 
+/// Programs get lower numbers, counted from one.
+const FIRST_EVENT_ID: u32 = u32::MAX / 2;
 const MAX_SHOWN: usize = 5;
 const GAP_PX: i32 = 6;
 const MAX_HISTORY: usize = 50;
@@ -90,6 +92,24 @@ impl Rwm {
     fn stop_timer(&self, timer: Option<RegistrationToken>) {
         if let Some(timer) = timer {
             self.handle.remove(timer);
+        }
+    }
+
+    /// Announces the events that started since the last call.
+    pub fn remind_of_events(&mut self) {
+        let now = clock::now_in_minutes();
+        let last = std::mem::replace(&mut self.reminded_until, now);
+        for event in self.shell.agenda.due(last, now) {
+            let time = event.minute.map(|minute| clock::minute_label(minute, self.config.clock_24_hours));
+            let notification = Notification {
+                id: FIRST_EVENT_ID + event.id as u32,
+                app: "Calendar".to_owned(),
+                icon: "office-calendar".to_owned(),
+                title: event.title,
+                body: time.unwrap_or_else(|| "Today".to_owned()),
+                actions: Vec::new(),
+            };
+            self.show_notification(notification, None);
         }
     }
 

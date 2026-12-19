@@ -38,8 +38,10 @@ use crate::{
 };
 
 const TOOLTIP_DELAY: Duration = Duration::from_millis(600);
-const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(400);
-const DOUBLE_CLICK_DISTANCE_PX: f64 = 5.0;
+const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(500);
+const DOUBLE_CLICK_DISTANCE_PX: f64 = 8.0;
+/// Fingers do not hit the same spot twice as well as a mouse does.
+const DOUBLE_TAP_DISTANCE_PX: f64 = 28.0;
 const VOLUME_SCROLL_PERCENT: i32 = 5;
 
 /// What is under the pointer, from front to back.
@@ -225,6 +227,7 @@ impl Rwm {
         self.cursors.desktop_icon = match &target {
             Target::Client { .. } => None,
             Target::Frame(_, part) => Some(cursor_for(*part)),
+            _ if self.shell.busy_until.is_some() => Some(CursorIcon::Progress),
             _ => Some(CursorIcon::Default),
         };
         let painter = self.shell.painter.clone();
@@ -463,9 +466,14 @@ impl Rwm {
         if button != MouseButton::Left {
             return false;
         }
+        let max_distance = if self.input.shell_touch.is_some() {
+            DOUBLE_TAP_DISTANCE_PX
+        } else {
+            DOUBLE_CLICK_DISTANCE_PX
+        };
         let is_double = last.is_some_and(|last| {
             let distance = (position.x - last.position.x).hypot(position.y - last.position.y);
-            last.time.elapsed() < DOUBLE_CLICK_TIME && distance < DOUBLE_CLICK_DISTANCE_PX && last.target == *target
+            last.time.elapsed() < DOUBLE_CLICK_TIME && distance < max_distance && last.target == *target
         });
         if !is_double {
             self.input.last_click = Some(LastClick {
@@ -664,7 +672,7 @@ impl Rwm {
         Some(if has_group && is_grouped { Page::Quick } else { page })
     }
 
-    fn clock_page(&self) -> Page {
+    pub fn clock_page(&self) -> Page {
         if self.theme().look == Look::Ten {
             Page::Calendar
         } else {

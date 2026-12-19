@@ -301,6 +301,7 @@ impl Rwm {
 
     /// Puts a window on screen for the first time.
     pub fn map_window(&mut self, id: WindowId) {
+        self.start_finished();
         self.update_window_names(id);
         let Some(output) = self.active_output() else {
             warn!("A window opened while no screen was connected");
@@ -536,7 +537,8 @@ impl Rwm {
         self.space.relocate_element(&window, position);
         self.shell.needs_update = true;
         if let Some(surface) = window.x11_surface() {
-            let _ = surface.configure(Rect::new(position, surface.geometry().size));
+            // The window may not have drawn its newest size yet.
+            let _ = surface.configure(Rect::new(position, surface.last_configure().size));
         }
         self.queue_redraw_all();
     }

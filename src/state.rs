@@ -78,7 +78,7 @@ use tracing::{error, warn};
 use crate::{
     backend::Backend,
     capture::Captures,
-    clock,
+    clock::{self, Day},
     config::Config,
     cursor::Cursors,
     handlers::DndIcon,
@@ -219,6 +219,10 @@ pub struct Rwm {
     pub children: Vec<Child>,
     pub is_session_ready: bool,
     clock_timer: Option<RegistrationToken>,
+    /// The last minute whose events were announced.
+    pub reminded_until: (Day, u32),
+    /// Whether the night light schedule was on when it was last checked.
+    pub night_is_scheduled: Option<bool>,
     /// The minute in which the battery and time zone were read.
     refreshed_minute: u64,
     /// Kinds of data the clipboard offers now.
@@ -279,6 +283,8 @@ impl Rwm {
             children: Vec::new(),
             is_session_ready: false,
             clock_timer: None,
+            reminded_until: clock::now_in_minutes(),
+            night_is_scheduled: None,
             refreshed_minute: 0,
             clipboard_types: Vec::new(),
             has_kept_text: false,
@@ -348,6 +354,8 @@ impl Rwm {
             clock::refresh_time_zone();
             self.services.battery = battery::read();
             self.reap_children();
+            self.remind_of_events();
+            self.follow_night_schedule();
         }
     }
 

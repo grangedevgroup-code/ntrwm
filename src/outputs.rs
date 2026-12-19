@@ -33,6 +33,7 @@ impl Rwm {
         }
         self.refit_windows();
         self.keep_pointer_on_screen();
+        self.apply_night_light();
         self.shell.needs_update = true;
         self.queue_redraw_all();
     }

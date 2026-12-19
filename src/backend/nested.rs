@@ -9,7 +9,7 @@ use smithay::{
         renderer::{ImportDma, ImportEgl, ImportMemWl, damage::OutputDamageTracker, gles::GlesRenderer},
         winit::{self, WinitEvent, WinitGraphicsBackend},
     },
-    output::{Mode, Output, PhysicalProperties, Subpixel},
+    output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::{
         calloop::timer::{TimeoutAction, Timer},
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
@@ -57,7 +57,13 @@ impl NestedBackend {
         let output = Output::new("nested".to_owned(), properties);
         output.create_global::<Rwm>(&state.display);
         let size = graphics.window_size();
-        output.change_current_state(Some(mode(size)), Some(Transform::Flipped180), None, Some((0, 0).into()));
+        let scale = state.config.display_scale(&output.name()).unwrap_or(1.0);
+        output.change_current_state(
+            Some(mode(size)),
+            Some(Transform::Flipped180),
+            Some(Scale::Fractional(scale)),
+            Some((0, 0).into()),
+        );
         output.set_preferred(mode(size));
         state.space.map_output(&output, (0, 0));
 
@@ -95,6 +101,11 @@ impl NestedBackend {
 
     pub fn renderer(&mut self) -> &mut GlesRenderer {
         self.graphics.renderer()
+    }
+
+    /// Applies the saved size of everything on the screen.
+    pub fn apply_scale(&self, scale: f64) {
+        self.output.change_current_state(None, None, Some(Scale::Fractional(scale)), None);
     }
 
     pub fn import_dmabuf(&mut self, dmabuf: &Dmabuf) -> bool {

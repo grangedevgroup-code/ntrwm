@@ -14,8 +14,6 @@ use crate::{
 
 pub const CASCADE_STEP_PX: i32 = 26;
 pub const CASCADE_STEPS: i32 = 8;
-/// How much of a title bar always stays on screen.
-const VISIBLE_TITLE_PX: i32 = 60;
 
 impl Rwm {
     /// Hides every window, or brings back the ones that were hidden.
@@ -100,15 +98,12 @@ impl Rwm {
                 continue;
             };
             let area = self.work_area(&output);
-            let reach = Rect::new(
-                area.loc - Point::from((frame.size.w - VISIBLE_TITLE_PX, 0)),
-                (
-                    area.size.w + 2 * (frame.size.w - VISIBLE_TITLE_PX),
-                    area.size.h + frame.size.h - VISIBLE_TITLE_PX,
-                )
-                    .into(),
-            );
-            let moved = keep_inside(frame, reach);
+            let size = Size::from((frame.size.w.min(area.size.w), frame.size.h.min(area.size.h)));
+            let moved = keep_inside(Rect::new(frame.loc, size), area);
+            if size != frame.size {
+                self.arrange_window(id, moved);
+                continue;
+            }
             if moved != frame
                 && let Some(managed) = self.windows.get(id)
             {

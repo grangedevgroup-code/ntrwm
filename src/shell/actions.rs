@@ -6,6 +6,8 @@ use tracing::{debug, error, info, warn};
 
 use crate::{
     action::{Action, PowerCommand},
+    agenda::Event,
+    clock::CalendarView,
     config::{Config, home_folder},
     services::{ServiceEvent, SoundSide, bluetooth},
     state::{Rwm, xkb_config},
@@ -107,6 +109,22 @@ impl Rwm {
                 .run_bluetooth(move |system, events| bluetooth::forget(system, events, &path)),
             Action::SetPowerMode(mode) => self.services.set_power_mode(mode),
             Action::KeepAwake(is_on) => self.keep_awake(is_on),
+            Action::SetNightLight(is_on) => self.change_night_light(|settings| settings.is_on = is_on),
+            Action::SetNightLightStrength(percent) => self.change_night_light(|settings| settings.strength_percent = percent.clamp(0, 100)),
+            Action::SetNightSchedule(is_on) => self.change_night_light(|settings| settings.follows_schedule = is_on),
+            Action::SelectDay(day) => self.shell.calendar = CalendarView::on(day),
+            Action::TurnMonth(months) => self.shell.calendar.turn(months),
+            Action::AddEvent(day) => self.ask_event(Event {
+                id: 0,
+                day,
+                minute: None,
+                title: String::new(),
+            }),
+            Action::EditEvent(id) => {
+                if let Some(event) = self.shell.agenda.get(id).cloned() {
+                    self.ask_event(event);
+                }
+            }
             Action::SetQuiet(is_quiet) => self.shell.is_quiet = is_quiet,
             Action::ClearNotifications => self.shell.notification_history.clear(),
             Action::CopyText(text) => self.copy_text(text),
@@ -190,6 +208,10 @@ impl Rwm {
             .collect();
         for name in changed_screens {
             self.apply_display_settings(&name);
+        }
+        if old.night_light != self.config.night_light {
+            self.apply_night_light();
+            self.follow_night_schedule();
         }
         if old.wallpaper != self.config.wallpaper {
             self.load_wallpapers();

@@ -5,7 +5,10 @@ use std::{
     os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    time::{Duration, Instant},
 };
+
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 
 use tracing::{info, warn};
 
@@ -89,7 +92,32 @@ impl Rwm {
         }
     }
 
+    /// Shows a busy pointer until a window opens, or for a few seconds.
+    fn show_start(&mut self) {
+        const LONGEST: Duration = Duration::from_secs(6);
+        self.shell.busy_until = Some(Instant::now() + LONGEST);
+        self.refresh_pointer_focus();
+        let timer = Timer::from_duration(LONGEST);
+        let finish = |_, (): &mut (), state: &mut Rwm| {
+            if state.shell.busy_until.is_some_and(|until| until <= Instant::now()) {
+                state.start_finished();
+            }
+            TimeoutAction::Drop
+        };
+        if let Err(error) = self.handle.insert_source(timer, finish) {
+            warn!(%error, "The pointer will not show that a program starts");
+            self.start_finished();
+        }
+    }
+
+    pub fn start_finished(&mut self) {
+        if self.shell.busy_until.take().is_some() {
+            self.refresh_pointer_focus();
+        }
+    }
+
     pub fn start_app(&mut self, app: &App) {
+        self.show_start();
         let mut words = app.command.clone();
         if app.in_terminal {
             let Some(terminal) = self.terminal() else {
@@ -140,6 +168,7 @@ impl Rwm {
     }
 
     pub fn open_with_default_program(&mut self, target: &str) {
+        self.show_start();
         self.start_words(&["xdg-open".to_owned(), target.to_owned()], None);
     }
 
@@ -157,7 +186,11 @@ impl Rwm {
         {
             warn!(%error, ?path, "Could not create a folder");
         }
-        self.open_with_default_program(&path.to_string_lossy());
+        let file_manager = self.shell.apps.file_manager().filter(|_| path.is_dir()).cloned();
+        match file_manager {
+            Some(app) => self.open_with(&app.id, path),
+            None => self.open_with_default_program(&path.to_string_lossy()),
+        }
     }
 
     pub fn open_network_editor(&mut self) {

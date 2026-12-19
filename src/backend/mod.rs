@@ -12,7 +12,7 @@ use smithay::{
     reexports::wayland_server::protocol::wl_surface::WlSurface,
 };
 
-use crate::state::Rwm;
+use crate::{night_light::Warmth, state::Rwm};
 
 #[derive(Default)]
 pub enum Backend {
@@ -24,6 +24,13 @@ pub enum Backend {
 }
 
 impl Backend {
+    /// Changes the color of white on every real screen.
+    pub fn set_warmth(&mut self, warmth: Warmth) {
+        if let Backend::Screens(screens) = self {
+            screens.set_warmth(warmth);
+        }
+    }
+
     pub fn queue_redraw(&mut self, output: &Output) {
         match self {
             Backend::None => {}

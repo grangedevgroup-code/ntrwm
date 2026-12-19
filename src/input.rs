@@ -102,7 +102,7 @@ pub struct InputState {
     /// Set while the layout of an on-screen keyboard is active.
     has_virtual_keymap: bool,
     /// A finger that acts as the mouse because it touched the desktop.
-    shell_touch: Option<TouchSlot>,
+    pub shell_touch: Option<TouchSlot>,
     long_press: Option<RegistrationToken>,
     /// Wheel movement that did not add up to a row yet.
     scroll_rest: f64,
@@ -760,7 +760,7 @@ fn super_shortcut(key: Keysym) -> Option<Action> {
         Keysym::r => Action::ShowRunDialog,
         Keysym::l => Action::Power(PowerCommand::Lock),
         Keysym::i => Action::ShowSettings,
-        Keysym::a => Action::OpenPage(Page::Sound),
+        Keysym::a => Action::OpenPage(Page::Quick),
         Keysym::n => Action::OpenPage(Page::Notifications),
         Keysym::v => Action::OpenPage(Page::Clipboard),
         Keysym::p => Action::OpenPage(Page::Display),

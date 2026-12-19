@@ -12,7 +12,7 @@ pub mod notifications;
 pub mod pointer;
 pub mod start;
 
-use std::{collections::HashMap, path::PathBuf};
+use std::{collections::HashMap, path::PathBuf, time::Instant};
 
 use smithay::{
     backend::renderer::{
@@ -26,8 +26,9 @@ use smithay::{
 use self::{dialogs::DialogKind, menus::OpenMenu, notifications::ShownNotification};
 use crate::{
     action::WindowId,
+    agenda::Agenda,
     apps::AppList,
-    clock,
+    clock::{self, CalendarView, Day},
     config::Config,
     render::to_color32f,
     state::Rwm,
@@ -94,6 +95,10 @@ pub struct Shell {
     /// The title bar button under the mouse.
     pub hovered_frame: Option<(WindowId, FramePart)>,
     pub run_history: Vec<String>,
+    pub agenda: Agenda,
+    pub calendar: CalendarView,
+    /// Until when the pointer shows that a program is starting.
+    pub busy_until: Option<Instant>,
     layout: ShellLayout,
 }
 
@@ -127,6 +132,9 @@ impl Shell {
             pressed_frame: None,
             hovered_frame: None,
             run_history: Vec::new(),
+            agenda: Agenda::load(),
+            calendar: CalendarView::on(Day::today()),
+            busy_until: None,
         }
     }
 

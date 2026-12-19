@@ -12,7 +12,27 @@ if [ -f "$log_folder/session.log" ]; then
     mv -f "$log_folder/session.log" "$log_folder/previous-session.log"
 fi
 
+bus_process=""
 if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
-    exec dbus-run-session -- ntrwm --screens 2>"$log_folder/session.log"
+    bus=$(dbus-daemon --session --fork --print-address=1 --print-pid=1)
+    DBUS_SESSION_BUS_ADDRESS=$(echo "$bus" | sed -n 1p)
+    bus_process=$(echo "$bus" | sed -n 2p)
+    export DBUS_SESSION_BUS_ADDRESS
 fi
-exec ntrwm --screens 2>"$log_folder/session.log"
+
+ntrwm --screens 2>"$log_folder/session.log" &
+desktop=$!
+trap 'kill "$desktop" 2>/dev/null' HUP INT TERM
+wait "$desktop"
+status=$?
+# A signal ends the wait before the desktop is gone.
+while kill -0 "$desktop" 2>/dev/null; do
+    wait "$desktop"
+    status=$?
+done
+
+# Helpers such as the portals quit once their message bus is gone.
+if [ -n "$bus_process" ]; then
+    kill "$bus_process"
+fi
+exit "$status"

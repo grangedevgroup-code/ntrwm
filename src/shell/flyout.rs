@@ -9,11 +9,11 @@ use smithay::{
 
 use crate::{
     action::{Action, Page},
-    clock,
+    clock::{self, CalendarView, Day, Month},
     services::{Audio, SoundDevice, SoundSide, bluetooth::Bluetooth, power_mode::PowerMode},
     state::Rwm,
     ui::{
-        flyout::{Flyout, FlyoutPart, Row, SliderKind, Tile, has_tabs},
+        flyout::{CalendarPage, Flyout, FlyoutPart, Row, SliderKind, Tile, has_tabs},
         gallery::GalleryKind,
         panel::Painter,
         theme::Look,
@@ -153,11 +153,20 @@ impl Rwm {
     }
 
     pub fn open_page(&mut self, page: Page) {
+        // Looks with tabs have no page for the quick settings.
+        let page = if page == Page::Quick && has_tabs(self.theme().look) {
+            Page::Sound
+        } else {
+            page
+        };
         self.hide_hover();
         self.shell.close_menu();
         self.shell.start = None;
         if page != Page::Bluetooth {
             self.stop_bluetooth_search();
+        }
+        if self.shell.flyout.is_none() {
+            self.shell.calendar = CalendarView::on(Day::today());
         }
         match &mut self.shell.flyout {
             Some(flyout) => flyout.open_page(page),
@@ -210,13 +219,13 @@ impl Rwm {
     fn page_rows(&self, page: Page) -> Vec<Row> {
         match page {
             Page::Quick => self.quick_rows(),
-            Page::Calendar => vec![
-                Row::Clock {
-                    time: clock::time_label(self.config.clock_24_hours),
-                    date: clock::date_label(),
-                },
-                Row::Calendar(clock::current_month()),
-            ],
+            Page::Calendar => vec![Row::Clock {
+                time: clock::time_label(self.config.clock_24_hours),
+                date: clock::date_label(),
+            }]
+            .into_iter()
+            .chain(self.calendar_rows())
+            .collect(),
             Page::Network => self.network_rows(),
             Page::Bluetooth => bluetooth_rows(&self.services.bluetooth),
             Page::Sound => self.sound_rows(),
@@ -283,7 +292,14 @@ impl Rwm {
         let (is_awake, is_quiet) = (self.idle.is_kept_awake, self.shell.is_quiet);
         switch_tile("awake", "Block sleep", is_awake, Action::KeepAwake(!is_awake));
         switch_tile("bell-off", "Do not disturb", is_quiet, Action::SetQuiet(!is_quiet));
-        switch_tile("monitor", "Display", false, Action::OpenPage(Page::Display));
+        let is_warm = self.config.night_light.is_on;
+        tiles.push(Tile {
+            icon: "night-light",
+            label: "Night light".to_owned(),
+            is_on: is_warm,
+            action: Action::SetNightLight(!is_warm),
+            page: Some(Page::Display),
+        });
         tiles
     }
 
@@ -372,6 +388,7 @@ impl Rwm {
     fn display_rows(&self) -> Vec<Row> {
         let mut rows = vec![title("Display")];
         rows.extend(self.brightness_row());
+        rows.extend(self.night_light_rows());
         for output in self.space.outputs() {
             let current = (output.current_scale().fractional_scale() * 100.0).round() as i32;
             rows.push(note(format!("Size of everything on {}", output.name())));
@@ -422,13 +439,58 @@ impl Rwm {
         rows
     }
 
+    /// Returns the calendar and the events of the selected day.
+    fn calendar_rows(&self) -> Vec<Row> {
+        let CalendarView { year, month, selected } = self.shell.calendar;
+        let agenda = &self.shell.agenda;
+        let page = CalendarPage {
+            month: Month::new(year, month),
+            today: Day::today(),
+            selected,
+            marked: agenda.days_with_events(year, month),
+        };
+        let mut rows = vec![Row::Calendar(page), Row::Title(selected.label())];
+        rows.extend(agenda.on(selected).map(|event| Row::Item {
+            icon: "pencil",
+            label: event.title.clone(),
+            detail: event.minute.map_or_else(
+                || "All day".to_owned(),
+                |minute| clock::minute_label(minute, self.config.clock_24_hours),
+            ),
+            is_marked: false,
+            action: Action::EditEvent(event.id),
+            extra: None,
+        }));
+        rows.push(button("Add event", Action::AddEvent(selected)));
+        rows
+    }
+
+    fn night_light_rows(&self) -> Vec<Row> {
+        let settings = &self.config.night_light;
+        let schedule = format!("Turn on from {} to {}", settings.starts_at, settings.ends_at);
+        vec![
+            switch("Night light", settings.is_on, Action::SetNightLight(!settings.is_on)),
+            Row::Slider {
+                kind: SliderKind::NightLight,
+                icon: "night-light",
+                percent: settings.strength_percent,
+                is_off: !settings.is_on,
+            },
+            switch(
+                &schedule,
+                settings.follows_schedule,
+                Action::SetNightSchedule(!settings.follows_schedule),
+            ),
+        ]
+    }
+
     fn notification_rows(&self) -> Vec<Row> {
         let look = self.theme().look;
         // The clock of the Windows 10 look opens its own panel with the calendar.
         let mut rows = if look == Look::Ten {
             vec![title("Quick actions"), Row::Tiles(self.tiles())]
         } else {
-            vec![Row::Title(clock::date_label()), Row::Calendar(clock::current_month())]
+            self.calendar_rows()
         };
         let is_quiet = self.shell.is_quiet;
         if look != Look::Ten {
@@ -500,6 +562,7 @@ impl Rwm {
             SliderKind::Speakers => sound.speakers = sound.speakers.map(|level| Audio { percent, ..level }),
             SliderKind::Microphone => sound.microphone = sound.microphone.map(|level| Audio { percent, ..level }),
             SliderKind::Brightness => self.services.brightness_percent = Some(percent),
+            SliderKind::NightLight => {}
         }
         self.shell.needs_update = true;
     }
@@ -510,6 +573,7 @@ impl Rwm {
             SliderKind::Speakers => Action::SetVolume(percent),
             SliderKind::Microphone => Action::SetMicrophone(percent),
             SliderKind::Brightness => Action::SetBrightness(percent),
+            SliderKind::NightLight => Action::SetNightLightStrength(percent),
         });
     }
 
@@ -518,6 +582,7 @@ impl Rwm {
             SliderKind::Speakers => Action::ChangeVolume(percent),
             SliderKind::Microphone => Action::ChangeMicrophone(percent),
             SliderKind::Brightness => Action::ChangeBrightness(percent),
+            SliderKind::NightLight => Action::SetNightLightStrength(self.config.night_light.strength_percent + percent),
         });
     }
 
@@ -540,6 +605,8 @@ impl Rwm {
         let opens_something = matches!(
             action,
             Action::ShowSettings
+                | Action::AddEvent(_)
+                | Action::EditEvent(_)
                 | Action::OpenNetworkEditor
                 | Action::Power(_)
                 | Action::CopyText(_)

@@ -38,6 +38,7 @@ pub struct Config {
     pub desktop: DesktopSettings,
     pub keyboard: Keyboard,
     pub pointer: Pointer,
+    pub night_light: NightLight,
     /// Display settings by connector name, such as eDP-1.
     pub displays: BTreeMap<String, Display>,
 }
@@ -61,6 +62,28 @@ pub struct Pointer {
     pub speed: f64,
     pub tap_to_click: bool,
     pub natural_scroll: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NightLight {
+    pub is_on: bool,
+    pub strength_percent: i32,
+    pub follows_schedule: bool,
+    pub starts_at: String,
+    pub ends_at: String,
+}
+
+impl Default for NightLight {
+    fn default() -> Self {
+        Self {
+            is_on: false,
+            strength_percent: 50,
+            follows_schedule: false,
+            starts_at: "21:00".to_owned(),
+            ends_at: "7:00".to_owned(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -109,6 +132,7 @@ impl Default for Config {
             desktop: DesktopSettings::default(),
             keyboard: Keyboard::default(),
             pointer: Pointer::default(),
+            night_light: NightLight::default(),
             displays: BTreeMap::new(),
         }
     }
