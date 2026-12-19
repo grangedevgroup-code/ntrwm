@@ -10,11 +10,10 @@ use super::{
     icons::Bitmap,
     panel::{Painter, Panel},
     text::Weight,
-    theme::metrics,
+    theme::{Color, Theme, metrics},
 };
 use crate::action::Action;
 
-const ROW_PX: i32 = 22;
 const TALL_ROW_PX: i32 = 36;
 const SEPARATOR_PX: i32 = 8;
 const EDGE_PX: i32 = 3;
@@ -104,6 +103,7 @@ struct LevelModel {
 }
 
 struct Level {
+    theme: Theme,
     model: LevelModel,
     rect: Rect,
     panel: Panel<LevelModel>,
@@ -132,6 +132,7 @@ pub enum MenuResult {
 }
 
 pub struct Menu {
+    theme: Theme,
     levels: Vec<Level>,
     screen: Rect,
     scale: f64,
@@ -143,6 +144,7 @@ pub struct Menu {
 impl Menu {
     pub fn open(painter: &Painter, items: Vec<MenuItem>, style: MenuStyle, anchor: Anchor, screen: Rect, scale: f64) -> Self {
         let mut menu = Self {
+            theme: painter.theme,
             levels: Vec::new(),
             screen,
             scale,
@@ -311,6 +313,7 @@ impl Menu {
             style,
         };
         self.levels.push(Level {
+            theme: self.theme,
             model,
             rect,
             panel: Panel::default(),
@@ -347,7 +350,7 @@ impl Menu {
 
 impl Level {
     fn row_height(&self, index: usize) -> i32 {
-        row_height(&self.model.items[index], self.model.style)
+        row_height(&self.model.items[index], self.model.style, self.theme)
     }
 
     /// Returns the area rows are drawn in.
@@ -362,7 +365,7 @@ impl Level {
     }
 
     fn is_too_tall(&self) -> bool {
-        rows_height(&self.model.items, self.model.style) > self.rect.size.h - 2 * EDGE_PX
+        rows_height(&self.model.items, self.model.style, self.theme) > self.rect.size.h - 2 * EDGE_PX
     }
 
     /// Returns the largest scroll position, which shows the last item at the bottom.
@@ -451,25 +454,20 @@ impl Constrain for (i32, i32) {
     }
 }
 
-fn row_height(item: &MenuItem, style: MenuStyle) -> i32 {
+fn row_height(item: &MenuItem, style: MenuStyle, theme: Theme) -> i32 {
     match style {
         _ if item.is_separator() => SEPARATOR_PX,
         MenuStyle::Start => TALL_ROW_PX,
-        MenuStyle::Compact => ROW_PX,
+        MenuStyle::Compact => theme.metrics().menu_row_px,
     }
 }
 
-fn rows_height(items: &[MenuItem], style: MenuStyle) -> i32 {
-    items.iter().map(|item| row_height(item, style)).sum()
+fn rows_height(items: &[MenuItem], style: MenuStyle, theme: Theme) -> i32 {
+    items.iter().map(|item| row_height(item, style, theme)).sum()
 }
 
 fn menu_size(painter: &Painter, items: &[MenuItem], style: MenuStyle, scale: f64) -> (i32, i32) {
-    let measure = Canvas::new(
-        Rect::from_size((1, 1).into()),
-        scale,
-        painter.fonts.clone(),
-        painter.theme.palette(),
-    );
+    let measure = painter.measure(scale);
     let label = items
         .iter()
         .map(|item| measure.text_width(&item.label, Weight::Regular))
@@ -482,7 +480,7 @@ fn menu_size(painter: &Painter, items: &[MenuItem], style: MenuStyle, scale: f64
     };
     (
         label + icons + ARROW_COLUMN_PX + banner + 2 * EDGE_PX,
-        rows_height(items, style) + 2 * EDGE_PX,
+        rows_height(items, style, painter.theme) + 2 * EDGE_PX,
     )
 }
 
@@ -523,9 +521,10 @@ fn draw_item(canvas: &mut Canvas, painter: &Painter, item: &MenuItem, row: Rect,
         return;
     }
     if is_selected {
-        canvas.fill(row, palette.selection);
+        let area = if canvas.metrics.menu_corner_px > 2 { inset(row, 2) } else { row };
+        canvas.round_fill(area, canvas.metrics.control_corner_px, palette.hover);
     }
-    let text_color = if is_selected { palette.selection_text } else { palette.face_text };
+    let text_color = if is_selected { palette.hover_text } else { palette.face_text };
     let (icon_px, icon_column) = match style {
         MenuStyle::Start => (metrics::LARGE_ICON_PX, TALL_ICON_COLUMN_PX),
         MenuStyle::Compact => (metrics::SMALL_ICON_PX, ICON_COLUMN_PX),
@@ -537,7 +536,7 @@ fn draw_item(canvas: &mut Canvas, painter: &Painter, item: &MenuItem, row: Rect,
         MenuIcon::Check => canvas.check_mark(icon_center, text_color),
         MenuIcon::Radio => canvas.fill(Rect::new(icon_center - Point::from((2, 2)), (5, 5).into()), text_color),
         icon => {
-            if let Some(bitmap) = icon_bitmap(painter, icon, scaled(icon_px, canvas.scale)) {
+            if let Some(bitmap) = icon_bitmap(painter, icon, scaled(icon_px, canvas.scale), text_color) {
                 canvas.bitmap(&bitmap, icon_corner);
             }
         }
@@ -554,9 +553,9 @@ fn draw_item(canvas: &mut Canvas, painter: &Painter, item: &MenuItem, row: Rect,
     }
 }
 
-fn icon_bitmap(painter: &Painter, icon: &MenuIcon, size_px: i32) -> Option<std::rc::Rc<Bitmap>> {
+fn icon_bitmap(painter: &Painter, icon: &MenuIcon, size_px: i32, color: Color) -> Option<std::rc::Rc<Bitmap>> {
     match icon {
-        MenuIcon::BuiltIn(name) => Some(painter.icons.built_in(name, size_px)),
+        MenuIcon::BuiltIn(name) => Some(painter.icons.built_in(name, size_px, color)),
         MenuIcon::App(name) => Some(painter.icons.application(name, size_px)),
         MenuIcon::None | MenuIcon::Check | MenuIcon::Radio => None,
     }
@@ -576,17 +575,18 @@ fn draw_scroll_arrows(canvas: &mut Canvas, rect: Rect, can_go_up: bool, can_go_d
 
 #[cfg(test)]
 mod tests {
-    use std::rc::Rc;
-
     use super::*;
-    use crate::ui::{icons::Icons, text::Fonts, theme::ThemeKind};
+    use crate::ui::{
+        taskbar::TaskbarSide,
+        theme::{Look, Theme, ThemeKind},
+    };
 
     fn painter() -> Painter {
-        Painter {
-            fonts: Rc::new(Fonts::load()),
-            icons: Rc::new(Icons::default()),
-            theme: ThemeKind::Light,
-        }
+        let theme = Theme {
+            look: Look::Classic,
+            kind: ThemeKind::Light,
+        };
+        Painter::new(theme, TaskbarSide::Bottom)
     }
 
     fn item(label: &str) -> MenuItem {

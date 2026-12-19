@@ -11,12 +11,17 @@ use super::{
     canvas::{Align, Rect, TextStyle, scaled},
     panel::{Painter, Panel},
     text::Weight,
-    theme::metrics,
+    theme::Color,
 };
-use crate::{action::Action, apps::parse_app, config::home_folder};
+use crate::{
+    action::Action,
+    apps::parse_app,
+    config::{DesktopSettings, home_folder},
+    files::picture_for,
+};
 
-const CELL_WIDTH_PX: i32 = 84;
-const CELL_HEIGHT_PX: i32 = 78;
+/// Space around and below an icon for its name.
+const CELL_PADDING_PX: (i32, i32) = (52, 46);
 const MARGIN_PX: i32 = 8;
 const LINE_PX: i32 = 15;
 const MAX_LABEL_LINES: usize = 2;
@@ -34,15 +39,31 @@ struct IconModel {
     is_selected: bool,
 }
 
+/// What a desktop icon stands for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum IconKind {
+    Place,
+    Trash,
+    File(PathBuf),
+}
+
+/// An icon and what opening it does.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IconTarget {
+    pub kind: IconKind,
+    pub action: Action,
+}
+
 struct DesktopIcon {
     model: IconModel,
-    action: Action,
+    target: IconTarget,
     rect: Rect,
     panel: Panel<IconModel>,
 }
 
 #[derive(Default)]
 pub struct Desktop {
+    icon_px: i32,
     icons: Vec<DesktopIcon>,
 }
 
@@ -56,72 +77,84 @@ pub fn trash_folder() -> PathBuf {
 
 impl Desktop {
     /// Reads the desktop folder again.
-    pub fn reload(&mut self) {
-        let built_in = |label: &str, picture, action| (label.to_owned(), IconPicture::BuiltIn(picture), action);
-        let mut entries = vec![
-            built_in("Computer", "computer", Action::OpenPath("/".into())),
-            built_in("My Documents", "documents", Action::OpenPath(home_folder())),
-            built_in("Trash", "trash", Action::OpenPath(trash_folder())),
-        ];
-        let mut files: Vec<PathBuf> = fs::read_dir(desktop_folder())
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|entry| entry.path())
-            .collect();
-        files.sort();
-        entries.extend(files.iter().filter_map(|path| file_entry(path)));
-        let selected = self
-            .icons
-            .iter()
-            .find(|icon| icon.model.is_selected)
-            .map(|icon| icon.model.label.clone());
+    pub fn reload(&mut self, settings: &DesktopSettings) {
+        let selected = self.selected().cloned();
+        self.icon_px = settings.icon_px;
+        let mut entries = Vec::new();
+        if settings.show_icons {
+            let place = |label: &str, picture, kind, path| Entry {
+                label: label.to_owned(),
+                picture: IconPicture::BuiltIn(picture),
+                target: IconTarget {
+                    kind,
+                    action: Action::OpenPath(path),
+                },
+            };
+            let trash = if trash_is_empty() { "trash" } else { "trash-full" };
+            entries.push(place("Computer", "computer", IconKind::Place, "/".into()));
+            entries.push(place("My Documents", "documents", IconKind::Place, home_folder()));
+            entries.push(place("Trash", trash, IconKind::Trash, trash_folder()));
+            let files = fs::read_dir(desktop_folder()).into_iter().flatten().flatten();
+            let mut files: Vec<PathBuf> = files.map(|entry| entry.path()).collect();
+            files.sort_by_cached_key(|path| sort_key(path, &settings.sort_by));
+            entries.extend(files.iter().filter_map(|path| file_entry(path)));
+        }
         self.icons = entries
             .into_iter()
-            .map(|(label, picture, action)| DesktopIcon {
+            .map(|entry| DesktopIcon {
                 model: IconModel {
-                    is_selected: selected.as_ref() == Some(&label),
-                    label,
-                    picture,
+                    is_selected: selected.as_ref() == Some(&entry.target),
+                    label: entry.label,
+                    picture: entry.picture,
                 },
-                action,
+                target: entry.target,
                 rect: Rect::default(),
                 panel: Panel::default(),
             })
             .collect();
     }
 
+    pub fn selected(&self) -> Option<&IconTarget> {
+        self.icons.iter().find(|icon| icon.model.is_selected).map(|icon| &icon.target)
+    }
+
     /// Arranges the icons in columns and paints those that changed.
     pub fn repaint(&mut self, painter: &Painter, area: Rect, scale: f64) -> bool {
-        let rows = ((area.size.h - MARGIN_PX) / CELL_HEIGHT_PX).max(1) as usize;
+        let icon_px = self.icon_px;
+        let (cell_width, cell_height) = (icon_px + CELL_PADDING_PX.0, icon_px + CELL_PADDING_PX.1);
+        let rows = ((area.size.h - MARGIN_PX) / cell_height).max(1) as usize;
         let mut has_changed = false;
         for (index, icon) in self.icons.iter_mut().enumerate() {
-            let cell = Point::from(((index / rows) as i32 * CELL_WIDTH_PX, (index % rows) as i32 * CELL_HEIGHT_PX));
+            let cell = Point::from(((index / rows) as i32 * cell_width, (index % rows) as i32 * cell_height));
             let rect = Rect::new(
                 area.loc + Point::from((MARGIN_PX, MARGIN_PX)) + cell,
-                (CELL_WIDTH_PX, CELL_HEIGHT_PX).into(),
+                (cell_width, cell_height).into(),
             );
             icon.rect = rect;
             has_changed |= icon.panel.show(painter, rect, scale, icon.model.clone(), |canvas, model| {
                 let palette = canvas.palette;
-                let size_px = scaled(metrics::LARGE_ICON_PX, canvas.scale);
+                let size_px = scaled(icon_px, canvas.scale);
                 let picture = match &model.picture {
-                    IconPicture::BuiltIn(name) => painter.icons.built_in(name, size_px),
+                    IconPicture::BuiltIn(name) => painter.icons.built_in(name, size_px, canvas.palette.desktop_text),
                     IconPicture::App(name) => painter.icons.application(name, size_px),
                 };
-                canvas.bitmap(&picture, rect.loc + Point::from(((CELL_WIDTH_PX - metrics::LARGE_ICON_PX) / 2, 4)));
-                let max_width = (CELL_WIDTH_PX - 6) as f32 * canvas.scale as f32;
+                canvas.bitmap(&picture, rect.loc + Point::from(((cell_width - icon_px) / 2, 4)));
+                let max_width = (cell_width - 6) as f32 * canvas.scale as f32;
                 let mut lines = canvas.fonts.wrap(&model.label, Weight::Regular, canvas.font_px(), max_width);
                 if lines.len() > MAX_LABEL_LINES {
                     let rest = lines.split_off(MAX_LABEL_LINES - 1).join(" ");
                     lines.push(rest);
                 }
                 for (line_index, line) in lines.iter().enumerate() {
-                    let width = (canvas.text_width(line, Weight::Regular) + 4).min(CELL_WIDTH_PX - 2);
-                    let corner = ((CELL_WIDTH_PX - width) / 2, 41 + line_index as i32 * LINE_PX);
+                    let width = (canvas.text_width(line, Weight::Regular) + 4).min(cell_width - 2);
+                    let corner = ((cell_width - width) / 2, icon_px + 9 + line_index as i32 * LINE_PX);
                     let label = Rect::new(rect.loc + Point::from(corner), (width, LINE_PX).into());
-                    let background = if model.is_selected { palette.selection } else { palette.desktop };
-                    canvas.fill(label, background);
+                    if model.is_selected {
+                        canvas.fill(label, palette.selection);
+                    } else {
+                        let shadow = Rect::new(label.loc + Point::from((1, 1)), label.size);
+                        canvas.text(line, shadow, TextStyle::new(Color(0)).aligned(Align::Center));
+                    }
                     let color = if model.is_selected {
                         palette.selection_text
                     } else {
@@ -134,16 +167,16 @@ impl Desktop {
         has_changed
     }
 
-    /// Selects the icon at a position, or none. Returns the action of the icon.
-    pub fn select_at(&mut self, position: Point<f64, Logical>) -> Option<Action> {
-        let mut action = None;
+    /// Selects the icon at a position, or none. Returns what the icon stands for.
+    pub fn select_at(&mut self, position: Point<f64, Logical>) -> Option<IconTarget> {
+        let mut target = None;
         for icon in &mut self.icons {
             icon.model.is_selected = icon.rect.to_f64().contains(position);
             if icon.model.is_selected {
-                action = Some(icon.action.clone());
+                target = Some(icon.target.clone());
             }
         }
-        action
+        target
     }
 
     pub fn panels(&self) -> impl Iterator<Item = &Panel<impl PartialEq + use<>>> {
@@ -151,16 +184,56 @@ impl Desktop {
     }
 }
 
-fn file_entry(path: &Path) -> Option<(String, IconPicture, Action)> {
+struct Entry {
+    label: String,
+    picture: IconPicture,
+    target: IconTarget,
+}
+
+fn trash_is_empty() -> bool {
+    fs::read_dir(trash_folder()).is_ok_and(|mut files| files.next().is_none()) || !trash_folder().exists()
+}
+
+/// Folders come first, then files by the chosen order and their name.
+fn sort_key(path: &Path, order: &str) -> (bool, u64, String, String) {
+    let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+    let details = fs::metadata(path).ok();
+    let ending = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+    let changed = details.as_ref().and_then(|details| details.modified().ok());
+    let age = changed.and_then(|changed| changed.elapsed().ok()).unwrap_or_default().as_secs();
+    let (number, text) = match order {
+        "size" => (details.map_or(0, |details| details.len()), String::new()),
+        "type" => (0, ending),
+        "date" => (age, String::new()),
+        _ => (0, String::new()),
+    };
+    (!path.is_dir(), number, text, name)
+}
+
+fn file_entry(path: &Path) -> Option<Entry> {
     let name = path.file_name()?.to_string_lossy().into_owned();
     if name.starts_with('.') {
         return None;
     }
+    let kind = IconKind::File(path.to_owned());
     if path.extension().is_some_and(|extension| extension == "desktop") {
         let id = path.to_string_lossy().into_owned();
         let app = fs::read_to_string(path).ok().and_then(|text| parse_app(id, &text))?;
-        return Some((app.name, IconPicture::App(app.icon), Action::LaunchApp(app.id)));
+        return Some(Entry {
+            label: app.name,
+            picture: IconPicture::App(app.icon),
+            target: IconTarget {
+                kind,
+                action: Action::LaunchApp(app.id),
+            },
+        });
     }
-    let picture = if path.is_dir() { "folder" } else { "file" };
-    Some((name, IconPicture::BuiltIn(picture), Action::OpenPath(path.to_owned())))
+    Some(Entry {
+        label: name,
+        picture: IconPicture::BuiltIn(picture_for(path)),
+        target: IconTarget {
+            kind,
+            action: Action::OpenPath(path.to_owned()),
+        },
+    })
 }

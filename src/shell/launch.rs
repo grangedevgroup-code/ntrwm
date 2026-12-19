@@ -13,7 +13,7 @@ use crate::{
     apps::{App, autostart_apps, find_program, find_terminal, parse_app, split_words, terminal_command},
     config::home_folder,
     state::Rwm,
-    ui::theme::ThemeKind,
+    ui::{icons::data_folders, theme::ThemeKind},
 };
 
 const DESKTOP_NAME: &str = "ntrwm";
@@ -26,6 +26,8 @@ const PASSWORD_AGENTS: [&str; 4] = [
     "/usr/libexec/polkit-gnome-authentication-agent-1",
     "/usr/bin/lxqt-policykit-agent",
 ];
+/// Tray programs the desktop does not need, because it shows the same itself.
+const REPLACED_PROGRAMS: [&str; 2] = ["nm-applet", "blueman"];
 const SESSION_VARIABLES: [&str; 7] = [
     "WAYLAND_DISPLAY",
     "DISPLAY",
@@ -87,7 +89,7 @@ impl Rwm {
         }
     }
 
-    fn start_app(&mut self, app: &App) {
+    pub fn start_app(&mut self, app: &App) {
         let mut words = app.command.clone();
         if app.in_terminal {
             let Some(terminal) = self.terminal() else {
@@ -128,8 +130,12 @@ impl Rwm {
     }
 
     pub fn open_terminal(&mut self) {
+        self.open_terminal_in(None);
+    }
+
+    pub fn open_terminal_in(&mut self, folder: Option<&Path>) {
         if let Some(words) = self.terminal() {
-            self.start_words(&words, None);
+            self.start_words(&words, folder);
         }
     }
 
@@ -240,7 +246,11 @@ impl Rwm {
         self.share_session_variables();
         self.apply_theme_to_programs();
         for app in autostart_apps() {
-            self.start_app(&app);
+            let has_program = app.command.first().is_some_and(|name| find_program(name).is_some());
+            let is_replaced = REPLACED_PROGRAMS.contains(&app.id.as_str());
+            if has_program && !is_replaced {
+                self.start_app(&app);
+            }
         }
         if let Some(agent) = PASSWORD_AGENTS.into_iter().find(|agent| Path::new(agent).exists()) {
             self.start_words(&[agent.to_owned()], None);
@@ -264,9 +274,10 @@ impl Rwm {
         if self.backend.is_nested() || find_program("gsettings").is_none() {
             return;
         }
-        let is_dark = self.shell.painter.theme == ThemeKind::Dark;
+        let is_dark = self.theme().kind == ThemeKind::Dark;
         let scheme = if is_dark { "prefer-dark" } else { "prefer-light" };
-        let settings = [
+        let icon_theme = if is_dark { "We10X-dark" } else { "We10X" };
+        let mut settings = vec![
             ("org.gnome.desktop.interface", "color-scheme", scheme),
             (
                 "org.gnome.desktop.interface",
@@ -275,6 +286,9 @@ impl Rwm {
             ),
             ("org.gnome.desktop.wm.preferences", "button-layout", "icon:minimize,maximize,close"),
         ];
+        if data_folders().iter().any(|folder| folder.join("icons").join(icon_theme).is_dir()) {
+            settings.push(("org.gnome.desktop.interface", "icon-theme", icon_theme));
+        }
         for (schema, key, value) in settings {
             let mut command = self.program("gsettings");
             command.args(["set", schema, key, value]);

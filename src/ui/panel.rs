@@ -19,8 +19,9 @@ use smithay::{
 use super::{
     canvas::{Canvas, Rect},
     icons::Icons,
+    taskbar::TaskbarSide,
     text::Fonts,
-    theme::ThemeKind,
+    theme::Theme,
 };
 
 /// Everything needed to paint a panel.
@@ -28,12 +29,31 @@ use super::{
 pub struct Painter {
     pub fonts: Rc<Fonts>,
     pub icons: Rc<Icons>,
-    pub theme: ThemeKind,
+    pub theme: Theme,
+    pub taskbar_side: TaskbarSide,
+}
+
+impl Painter {
+    pub fn new(theme: Theme, taskbar_side: TaskbarSide) -> Self {
+        let icons = Icons::default();
+        icons.set_theme(theme.kind);
+        Self {
+            fonts: Rc::new(Fonts::load()),
+            icons: Rc::new(icons),
+            theme,
+            taskbar_side,
+        }
+    }
+
+    /// Returns a small canvas for measuring text.
+    pub fn measure(&self, scale: f64) -> Canvas {
+        Canvas::new(Rect::from_size((1, 1).into()), scale, self.fonts.clone(), self.theme)
+    }
 }
 
 struct Content<M> {
     model: M,
-    theme: ThemeKind,
+    theme: Theme,
     scale: f64,
     rect: Rect,
     buffer: MemoryRenderBuffer,
@@ -63,7 +83,7 @@ impl<M: PartialEq> Panel<M> {
             content.rect = rect;
             return moved;
         }
-        let mut canvas = Canvas::new(rect, scale, painter.fonts.clone(), painter.theme.palette());
+        let mut canvas = Canvas::new(rect, scale, painter.fonts.clone(), painter.theme);
         draw(&mut canvas, &model);
         let size = canvas.size();
         let is_opaque = canvas.pixels().iter().all(|pixel| pixel >> 24 == 0xFF);

@@ -201,9 +201,16 @@ impl Rwm {
         R: Renderer + ImportAll + ImportMem,
         R::TextureId: Clone + Send + 'static,
     {
+        scene.add_panel(&self.shell.level.panel);
         scene.add_panel(&self.shell.tooltip.panel);
         for level in self.shell.menu.iter().flat_map(|open| open.menu.panels()) {
             scene.add_panel(level);
+        }
+        if let Some(start) = &self.shell.start {
+            scene.add_panel(start.panel());
+        }
+        if let Some(flyout) = &self.shell.flyout {
+            scene.add_panel(flyout.panel());
         }
         if let Some(switcher) = &self.shell.switcher {
             scene.add_panel(switcher.panel());

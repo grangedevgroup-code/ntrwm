@@ -101,7 +101,7 @@ impl SessionLockHandler for Rwm {
     }
 
     fn lock(&mut self, confirmation: SessionLocker) {
-        self.shell.close_menu();
+        self.close_popups();
         self.cancel_drag();
         self.lock.is_locked = true;
         self.lock.surfaces.clear();

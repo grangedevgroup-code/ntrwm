@@ -13,14 +13,13 @@ use crate::{
     state::Rwm,
     ui::{
         menu::{Anchor, Menu, MenuIcon, MenuItem, MenuResult, MenuStyle},
-        taskbar::TaskbarPart,
+        taskbar::{TaskbarPart, TaskbarSide},
+        theme::Look,
     },
     windows::{ManagedWindow, Placement},
 };
 
 const MAX_SEARCH_RESULTS: usize = 10;
-const MAX_WIFI_NETWORKS: usize = 15;
-const VOLUME_STEP_PERCENT: i32 = 10;
 
 pub struct OpenMenu {
     pub menu: Menu,
@@ -44,10 +43,6 @@ fn plain_item(label: &str, action: Action) -> MenuItem {
     MenuItem::new(label, MenuIcon::None, action)
 }
 
-fn note(label: impl Into<String>) -> MenuItem {
-    MenuItem::new(label, MenuIcon::None, Action::Nothing).enabled_if(false)
-}
-
 fn marked_if(is_marked: bool, mark: MenuIcon) -> MenuIcon {
     if is_marked { mark } else { MenuIcon::None }
 }
@@ -65,8 +60,10 @@ impl Rwm {
         let Some(output) = self.active_output() else {
             return;
         };
-        let Some(screen) = self.space.output_geometry(&output) else {
-            return;
+        let screen = match anchor {
+            // Menus of the taskbar open beside it.
+            Anchor::Above(_) | Anchor::AboveRight(_) => self.work_area(&output),
+            Anchor::Below(_) => self.space.output_geometry(&output).unwrap_or_default(),
         };
         self.hide_hover();
         let scale = output.current_scale().fractional_scale();
@@ -80,18 +77,14 @@ impl Rwm {
         self.refresh_pointer_focus();
     }
 
-    pub fn toggle_start_menu(&mut self) {
-        if self.shell.menu.as_ref().is_some_and(OpenMenu::is_start) {
-            self.shell.close_menu();
-            return;
-        }
-        self.shell.apps.refresh();
-        let Some(screen) = self.active_output().and_then(|output| self.space.output_geometry(&output)) else {
-            return;
-        };
-        let corner = crate::ui::taskbar::taskbar_rect(screen).loc + Point::from((2, 4));
+    pub fn open_classic_start_menu(&mut self) {
+        let output = self.active_output();
+        let taskbar = output.and_then(|output| self.shell.taskbars.get(&output.name()));
+        let button = taskbar
+            .and_then(|taskbar| taskbar.part_rect(TaskbarPart::Start))
+            .unwrap_or_default();
         let items = self.start_items();
-        self.open_menu(items, MenuStyle::Start, Anchor::Above(corner), None);
+        self.open_menu(items, MenuStyle::Start, Anchor::Above(button.loc), None);
     }
 
     fn start_items(&self) -> Vec<MenuItem> {
@@ -158,19 +151,6 @@ impl Rwm {
         }
     }
 
-    pub fn open_icon_menu(&mut self, action: Action, position: Point<i32, Logical>) {
-        let items = vec![
-            plain_item("Open", action),
-            MenuItem::separator(),
-            action_item(
-                "Open Desktop Folder",
-                "folder",
-                Action::OpenPath(crate::ui::desktop::desktop_folder()),
-            ),
-        ];
-        self.open_menu(items, MenuStyle::Compact, Anchor::Below(position), None);
-    }
-
     /// Opens the menu a program provides for its tray icon.
     pub fn open_tray_menu(&mut self, service: &str, menu: &str, items: Vec<TrayMenuItem>) {
         let index = self.services.tray.iter().position(|item| item.service == service);
@@ -191,46 +171,30 @@ impl Rwm {
         }
     }
 
-    pub fn open_desktop_menu(&mut self, position: Point<i32, Logical>) {
-        let items = vec![
-            action_item("Open Terminal", "terminal", Action::OpenTerminal),
-            action_item(
-                "Open Desktop Folder",
-                "folder",
-                Action::OpenPath(crate::ui::desktop::desktop_folder()),
-            ),
-            plain_item("Refresh", Action::RefreshDesktop),
-            MenuItem::separator(),
-            plain_item("Cascade Windows", Action::CascadeWindows),
-            plain_item("Tile Windows", Action::TileWindows),
-            MenuItem::separator(),
-            action_item("Properties", "display", Action::ShowSettings),
-        ];
-        self.open_menu(items, MenuStyle::Compact, Anchor::Below(position), None);
-    }
-
     pub fn open_taskbar_menu(&mut self, position: Point<i32, Logical>) {
+        let current = self.shell.painter.taskbar_side;
+        let side = |side: TaskbarSide| {
+            MenuItem::new(
+                side.label(),
+                marked_if(side == current, MenuIcon::Radio),
+                Action::SetTaskbarSide(side),
+            )
+        };
+        let look = |look: Look| {
+            let mark = marked_if(look == self.theme().look, MenuIcon::Radio);
+            MenuItem::new(look.label(), mark, Action::SetLook(look))
+        };
         let items = vec![
+            MenuItem::submenu("Taskbar Position", MenuIcon::None, TaskbarSide::ALL.map(side).into()),
+            MenuItem::submenu("Style", MenuIcon::None, Look::ALL.map(look).into()),
+            MenuItem::separator(),
             plain_item("Cascade Windows", Action::CascadeWindows),
             plain_item("Tile Windows", Action::TileWindows),
             plain_item("Show Desktop", Action::ShowDesktop),
             MenuItem::separator(),
-            action_item("Properties", "settings", Action::ShowSettings),
+            action_item("Settings", "settings", Action::ShowSettings),
         ];
         self.open_menu(items, MenuStyle::Compact, Anchor::Above(position), None);
-    }
-
-    /// Opens the menu of a built-in status icon above the taskbar.
-    pub fn open_status_menu(&mut self, name: &'static str) {
-        let items = match name {
-            "volume" | "volume-muted" => self.volume_items(),
-            "network" | "network-off" => self.network_items(),
-            "battery" => self.battery_items(),
-            _ => return,
-        };
-        if let Some(corner) = self.part_corner(TaskbarPart::Status(name)) {
-            self.open_menu(items, MenuStyle::Compact, Anchor::AboveRight(corner), None);
-        }
     }
 
     /// Returns the top right corner of a taskbar part on the active screen.
@@ -238,63 +202,6 @@ impl Rwm {
         let taskbar = self.shell.taskbars.get(&self.active_output()?.name())?;
         let rect = taskbar.part_rect(part)?;
         Some(rect.loc + Point::from((rect.size.w, 2)))
-    }
-
-    fn volume_items(&self) -> Vec<MenuItem> {
-        let Some(audio) = self.services.audio else {
-            return vec![note("No sound device")];
-        };
-        let current = (audio.percent + VOLUME_STEP_PERCENT / 2) / VOLUME_STEP_PERCENT;
-        let mut items = vec![
-            MenuItem::new("Mute", marked_if(audio.is_muted, MenuIcon::Check), Action::ToggleMute),
-            MenuItem::separator(),
-        ];
-        items.extend((0..=100 / VOLUME_STEP_PERCENT).rev().map(|step| {
-            let percent = step * VOLUME_STEP_PERCENT;
-            MenuItem::new(
-                format!("{percent}%"),
-                marked_if(step == current, MenuIcon::Radio),
-                Action::SetVolume(percent),
-            )
-        }));
-        items
-    }
-
-    fn battery_items(&self) -> Vec<MenuItem> {
-        let mut items = Vec::new();
-        if let Some(battery) = self.services.battery {
-            items.push(note(battery.description()));
-            items.push(MenuItem::separator());
-        }
-        items.push(plain_item("Brightness Up", Action::ChangeBrightness(10)));
-        items.push(plain_item("Brightness Down", Action::ChangeBrightness(-10)));
-        items.push(MenuItem::separator());
-        items.push(plain_item("Sleep", Action::Power(PowerCommand::Sleep)));
-        items
-    }
-
-    fn network_items(&self) -> Vec<MenuItem> {
-        let network = &self.services.network;
-        if !network.has_manager {
-            return vec![note("NetworkManager is not running")];
-        }
-        let mut items = vec![note(network.description())];
-        if let Some(is_on) = network.wifi_is_on {
-            items.push(MenuItem::separator());
-            items.push(MenuItem::new("Wi-Fi", marked_if(is_on, MenuIcon::Check), Action::SetWifi(!is_on)));
-            items.extend(network.wifi.iter().take(MAX_WIFI_NETWORKS).map(|wifi| {
-                let label = format!("{}  {}%", wifi.name, wifi.strength_percent);
-                let action = Action::ConnectWifi {
-                    name: wifi.name.clone(),
-                    is_secured: wifi.is_secured,
-                    is_known: wifi.is_known,
-                };
-                MenuItem::new(label, marked_if(wifi.is_active, MenuIcon::Radio), action)
-            }));
-        }
-        items.push(MenuItem::separator());
-        items.push(action_item("Edit Connections...", "settings", Action::OpenNetworkEditor));
-        items
     }
 
     pub fn menu_key_pressed(&mut self, key: Keysym) {

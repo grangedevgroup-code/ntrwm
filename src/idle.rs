@@ -25,6 +25,14 @@ pub struct Idle {
     last_input: Duration,
     timer: Option<RegistrationToken>,
     screens_are_off: bool,
+    /// Set when the user chose to keep the computer awake and unlocked.
+    pub is_kept_awake: bool,
+}
+
+impl Idle {
+    pub fn screens_are_off(&self) -> bool {
+        self.screens_are_off
+    }
 }
 
 impl Rwm {
@@ -36,12 +44,23 @@ impl Rwm {
         if std::mem::take(&mut self.idle.screens_are_off) {
             self.backend.turn_screens_on();
             self.restart_idle_timer();
+            self.start_clock();
         }
+    }
+
+    /// Keeps the screens on and unlocked until the user changes it back.
+    pub fn keep_awake(&mut self, is_on: bool) {
+        self.idle.is_kept_awake = is_on;
+        self.services.keep_awake(is_on);
+        self.update_idle_inhibition();
+        self.shell.needs_update = true;
     }
 
     pub fn update_idle_inhibition(&mut self) {
         self.idle.inhibitors.retain(Resource::is_alive);
-        self.protocols.idle_notifier.set_is_inhibited(!self.idle.inhibitors.is_empty());
+        self.protocols
+            .idle_notifier
+            .set_is_inhibited(self.idle.is_kept_awake || !self.idle.inhibitors.is_empty());
         self.idle.last_input = self.now();
     }
 
@@ -72,7 +91,7 @@ impl Rwm {
             return TimeoutAction::Drop;
         };
         self.idle.inhibitors.retain(Resource::is_alive);
-        if !self.idle.inhibitors.is_empty() {
+        if self.idle.is_kept_awake || !self.idle.inhibitors.is_empty() {
             return TimeoutAction::ToDuration(delay);
         }
         let quiet_time = self.now().saturating_sub(self.idle.last_input);

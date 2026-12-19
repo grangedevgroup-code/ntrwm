@@ -45,7 +45,12 @@ pub struct Wifi {
 
 impl Network {
     pub fn icon(&self) -> &'static str {
-        if self.is_connected { "network" } else { "network-off" }
+        let uses_wifi = self.wifi.iter().any(|wifi| wifi.is_active);
+        match (self.is_connected, uses_wifi) {
+            (true, true) => "wifi",
+            (true, false) => "network",
+            (false, _) => "network-off",
+        }
     }
 
     pub fn description(&self) -> String {

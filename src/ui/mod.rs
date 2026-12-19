@@ -3,11 +3,14 @@
 pub mod canvas;
 pub mod desktop;
 pub mod dialog;
+pub mod flyout;
 pub mod frame;
 pub mod icons;
+pub mod level;
 pub mod menu;
 pub mod overlays;
 pub mod panel;
+pub mod start;
 pub mod taskbar;
 pub mod text;
 pub mod theme;

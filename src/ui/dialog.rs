@@ -7,12 +7,12 @@ use smithay::{
 
 use super::{
     canvas::{Align, Canvas, Edge, Rect, TextStyle, inset, scaled},
+    frame::{ButtonState, FramePart, draw_cross, draw_title_button, title_layout},
     panel::{Painter, Panel},
     text::Weight,
-    theme::metrics,
+    theme::{Look, Theme, metrics},
 };
 
-const BORDER_PX: i32 = metrics::FRAME_BORDER_PX;
 const CHECK_BOX_PX: i32 = 13;
 const FIELD_PADDING_PX: i32 = 5;
 const HIDDEN_CHARACTER: &str = "\u{2022}";
@@ -118,6 +118,9 @@ pub struct Dialog<K> {
     pub kind: K,
     model: DialogModel,
     rect: Rect,
+    theme: Theme,
+    /// Size of the area below the title bar.
+    content_px: (i32, i32),
     held: Option<Part>,
     /// Distance from the window corner to the pointer while the title bar is dragged.
     drag_offset: Option<Point<i32, Logical>>,
@@ -127,9 +130,8 @@ pub struct Dialog<K> {
 }
 
 impl<K> Dialog<K> {
-    pub fn new(kind: K, title: &str, icon: &'static str, size: (i32, i32), controls: Vec<Control>, screen: Rect) -> Self {
-        let width = size.0 + 2 * BORDER_PX;
-        let height = size.1 + 2 * BORDER_PX + metrics::TITLE_BAR_PX;
+    pub fn new(kind: K, title: &str, icon: &'static str, size: (i32, i32), controls: Vec<Control>, screen: Rect, theme: Theme) -> Self {
+        let (width, height) = window_size(size, theme);
         let corner = (
             screen.loc.x + (screen.size.w - width) / 2,
             screen.loc.y + (screen.size.h - height) / 2,
@@ -146,6 +148,8 @@ impl<K> Dialog<K> {
                 is_active: true,
             },
             rect: Rect::new(corner.into(), (width, height).into()),
+            theme,
+            content_px: size,
             held: None,
             drag_offset: None,
             default_button,
@@ -217,7 +221,8 @@ impl<K> Dialog<K> {
     }
 
     fn content_origin(&self) -> Point<i32, Logical> {
-        self.rect.loc + Point::from((BORDER_PX, BORDER_PX + metrics::TITLE_BAR_PX))
+        let sizes = self.theme.metrics();
+        self.rect.loc + Point::from((sizes.border_px, sizes.border_px + sizes.title_bar_px))
     }
 
     pub fn contains(&self, position: Point<f64, Logical>) -> bool {
@@ -225,10 +230,11 @@ impl<K> Dialog<K> {
     }
 
     fn part_at(&self, position: Point<f64, Logical>) -> Part {
-        if close_button(self.rect).to_f64().contains(position) {
+        let layout = title_layout(self.rect, false, self.theme);
+        if layout.close.to_f64().contains(position) {
             return Part::Close;
         }
-        if title_bar(self.rect).to_f64().contains(position) {
+        if layout.bar.to_f64().contains(position) {
             return Part::Title;
         }
         let is_hit =
@@ -426,6 +432,8 @@ impl<K> Dialog<K> {
 
     /// Paints the dialog if it changed. Returns whether it did.
     pub fn repaint(&mut self, painter: &Painter, scale: f64) -> bool {
+        self.theme = painter.theme;
+        self.rect.size = window_size(self.content_px, self.theme).into();
         let rect = self.rect;
         let origin = self.content_origin();
         let default_button = self.default_button;
@@ -507,37 +515,46 @@ fn edit_text(value: &mut String, cursor: &mut usize, is_all_selected: &mut bool,
     *is_all_selected = false;
 }
 
-fn title_bar(rect: Rect) -> Rect {
-    Rect::new(
-        rect.loc + Point::from((BORDER_PX, BORDER_PX)),
-        (rect.size.w - 2 * BORDER_PX, metrics::TITLE_BAR_PX).into(),
+/// Returns the size of a dialog window with its borders and title bar.
+fn window_size(content_px: (i32, i32), theme: Theme) -> (i32, i32) {
+    let sizes = theme.metrics();
+    (
+        content_px.0 + 2 * sizes.border_px,
+        content_px.1 + 2 * sizes.border_px + sizes.title_bar_px,
     )
-}
-
-fn close_button(rect: Rect) -> Rect {
-    let bar = title_bar(rect);
-    let margin = (bar.size.h - metrics::TITLE_BUTTON_HEIGHT_PX) / 2;
-    let size = (metrics::TITLE_BUTTON_WIDTH_PX, metrics::TITLE_BUTTON_HEIGHT_PX);
-    Rect::new((bar.loc.x + bar.size.w - margin - size.0, bar.loc.y + margin).into(), size.into())
 }
 
 fn draw_title(canvas: &mut Canvas, painter: &Painter, rect: Rect, model: &DialogModel) {
     let palette = canvas.palette;
-    let bar = title_bar(rect);
+    let layout = title_layout(rect, false, canvas.theme);
     let (background, text) = if model.is_active {
         (palette.active_title, palette.active_title_text)
     } else {
         (palette.inactive_title, palette.inactive_title_text)
     };
-    canvas.fill(bar, background);
-    let icon = painter.icons.built_in(model.icon, scaled(metrics::SMALL_ICON_PX, canvas.scale));
-    canvas.bitmap(&icon, bar.loc + Point::from((3, 3)));
-    let label = Rect::new(bar.loc + Point::from((23, 0)), (bar.size.w - 48, bar.size.h).into());
-    canvas.text(&model.title, label, TextStyle::new(text).bold());
-    let button = close_button(rect);
-    let is_pressed = model.pressed == Some(Part::Close);
-    canvas.panel(button, if is_pressed { Edge::Pressed } else { Edge::Raised });
-    super::frame::draw_close_mark(canvas, button, is_pressed);
+    let is_classic = canvas.theme.look == Look::Classic;
+    if is_classic {
+        canvas.fill(layout.bar, background);
+    }
+    let icon = painter
+        .icons
+        .built_in(model.icon, scaled(metrics::SMALL_ICON_PX, canvas.scale), text);
+    canvas.bitmap(&icon, layout.icon.loc);
+    let start = layout.icon.loc.x + layout.icon.size.w + 4;
+    let label = Rect::new(
+        (start, layout.bar.loc.y).into(),
+        (layout.close.loc.x - start - 4, layout.bar.size.h).into(),
+    );
+    let style = TextStyle::new(if is_classic { text } else { palette.face_text });
+    canvas.text(&model.title, label, if is_classic { style.bold() } else { style });
+    let state = ButtonState {
+        is_pressed: model.pressed == Some(Part::Close),
+        is_hovered: false,
+        is_active: model.is_active,
+    };
+    let color = if is_classic { text } else { palette.face_text };
+    let color = draw_title_button(canvas, layout.close, FramePart::Close, state, color);
+    draw_cross(canvas, layout.close, i32::from(is_classic && state.is_pressed), color);
 }
 
 struct ControlLook {
@@ -551,7 +568,7 @@ fn draw_control(canvas: &mut Canvas, painter: &Painter, widget: &Widget, area: R
     match widget {
         Widget::Label(text) => draw_paragraph(canvas, text, area),
         Widget::Icon(name) => {
-            let icon = painter.icons.built_in(name, scaled(area.size.w, canvas.scale));
+            let icon = painter.icons.built_in(name, scaled(area.size.w, canvas.scale), palette.face_text);
             canvas.bitmap(&icon, area.loc);
         }
         Widget::Button(label) => {
@@ -731,7 +748,15 @@ mod tests {
     use super::*;
 
     fn dialog(controls: Vec<Control>) -> Dialog<()> {
-        Dialog::new((), "Test", "run", (300, 100), controls, Rect::from_size((800, 600).into()))
+        Dialog::new(
+            (),
+            "Test",
+            "run",
+            (300, 100),
+            controls,
+            Rect::from_size((800, 600).into()),
+            Theme::default(),
+        )
     }
 
     fn radio(is_on: bool) -> Control {

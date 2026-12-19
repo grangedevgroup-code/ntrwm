@@ -73,6 +73,7 @@ use smithay::{
 use tracing::{debug, warn};
 
 use crate::{
+    clipboard::ClipboardSource,
     focus::KeyboardFocus,
     state::{ClientState, Rwm},
     ui::frame::Sides,
@@ -197,7 +198,7 @@ impl Rwm {
         let Some(managed) = self.windows.get(id) else {
             return;
         };
-        let extents = managed.extents();
+        let extents = managed.extents(self.shell.painter.theme);
         let screen = output.and_then(|output| self.space.output_geometry(&output));
         toplevel.with_pending_state(|state| {
             state.bounds = area.map(|area| extents.within(area).size);
@@ -593,14 +594,18 @@ impl TabletSeatHandler for Rwm {
 }
 
 impl SelectionHandler for Rwm {
-    type SelectionUserData = ();
+    type SelectionUserData = ClipboardSource;
 
     fn new_selection(&mut self, target: SelectionTarget, source: Option<SelectionSource>, _seat: Seat<Self>) {
-        self.xwayland.offer_selection(target, source.map(|source| source.mime_types()));
+        let kinds = source.map(|source| source.mime_types());
+        if target == SelectionTarget::Clipboard {
+            self.clipboard_changed(kinds.clone());
+        }
+        self.xwayland.offer_selection(target, kinds);
     }
 
-    fn send_selection(&mut self, target: SelectionTarget, mime_type: String, fd: OwnedFd, _seat: Seat<Self>, _user_data: &()) {
-        self.xwayland.send_selection(target, mime_type, fd);
+    fn send_selection(&mut self, target: SelectionTarget, mime_type: String, fd: OwnedFd, _seat: Seat<Self>, source: &ClipboardSource) {
+        self.send_clipboard(target, mime_type, fd, source);
     }
 }
 

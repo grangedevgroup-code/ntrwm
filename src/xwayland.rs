@@ -29,7 +29,7 @@ use smithay::{
 };
 use tracing::{debug, error, warn};
 
-use crate::{apps::find_program, focus::KeyboardFocus, state::Rwm, ui::frame::Sides, windows::Placement};
+use crate::{apps::find_program, clipboard::ClipboardSource, focus::KeyboardFocus, state::Rwm, ui::frame::Sides, windows::Placement};
 
 /// Menus and tooltips of X11 programs are shown above everything else.
 const POPUP_LAYER: u8 = 200;
@@ -338,6 +338,14 @@ impl XwmHandler for Rwm {
     }
 
     fn send_selection(&mut self, _xwm: XwmId, selection: SelectionTarget, mime_type: String, fd: OwnedFd) {
+        let own = match selection {
+            SelectionTarget::Clipboard => current_data_device_selection_userdata(&self.seat).map(|source| source.clone()),
+            SelectionTarget::Primary => None,
+        };
+        if let Some(source @ (ClipboardSource::Files(_) | ClipboardSource::Text(_))) = own {
+            self.send_clipboard(selection, mime_type, fd, &source);
+            return;
+        }
         let sent = match selection {
             SelectionTarget::Clipboard => {
                 request_data_device_client_selection(&self.seat, mime_type, fd).map_err(|error| error.to_string())
@@ -351,14 +359,18 @@ impl XwmHandler for Rwm {
 
     fn new_selection(&mut self, _xwm: XwmId, selection: SelectionTarget, mime_types: Vec<String>) {
         match selection {
-            SelectionTarget::Clipboard => set_data_device_selection(&self.display, &self.seat, mime_types, ()),
-            SelectionTarget::Primary => set_primary_selection(&self.display, &self.seat, mime_types, ()),
+            SelectionTarget::Clipboard => {
+                set_data_device_selection(&self.display, &self.seat, mime_types.clone(), ClipboardSource::X11);
+                self.clipboard_changed(Some(mime_types));
+            }
+            SelectionTarget::Primary => set_primary_selection(&self.display, &self.seat, mime_types, ClipboardSource::X11),
         }
     }
 
     fn cleared_selection(&mut self, _xwm: XwmId, selection: SelectionTarget) {
         match selection {
             SelectionTarget::Clipboard if current_data_device_selection_userdata(&self.seat).is_some() => {
+                self.clipboard_changed(None);
                 clear_data_device_selection(&self.display, &self.seat);
             }
             SelectionTarget::Primary if current_primary_selection_userdata(&self.seat).is_some() => {

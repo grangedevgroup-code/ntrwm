@@ -1,11 +1,12 @@
 //! Built-in pictures and the icons of installed applications.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     env, fs,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::OnceLock,
 };
 
 use resvg::{
@@ -14,10 +15,27 @@ use resvg::{
 };
 use tracing::debug;
 
+use super::theme::{Color, ThemeKind};
+
 /// A square picture with premultiplied alpha, red, green and blue pixels.
 pub struct Bitmap {
     pub pixels: Vec<u32>,
     pub size_px: i32,
+}
+
+impl Bitmap {
+    /// Returns the same shape in one color.
+    fn in_color(&self, color: Color) -> Self {
+        let part = |value: u8, alpha: u32| u32::from(value) * alpha / 255;
+        let paint = |pixel: &u32| {
+            let alpha = pixel >> 24;
+            alpha << 24 | part(color.red(), alpha) << 16 | part(color.green(), alpha) << 8 | part(color.blue(), alpha)
+        };
+        Self {
+            pixels: self.pixels.iter().map(paint).collect(),
+            size_px: self.size_px,
+        }
+    }
 }
 
 macro_rules! built_in_icons {
@@ -58,9 +76,94 @@ const BUILT_IN: &[(&str, &[u8])] = built_in_icons![
     "home",
     "desktop",
     "arrow",
+    "microphone",
+    "microphone-muted",
+    "brightness",
+    "bluetooth",
+    "bell",
+    "clipboard",
+    "awake",
+    "power",
+    "user",
 ];
 
-const THEME_FOLDERS: &[&str] = &["hicolor", "Adwaita", "breeze", "Papirus", "AdwaitaLegacy"];
+/// Names of built-in pictures, the theme icons that replace them, and the picture used without a theme.
+const THEMED: &[(&str, &str, &str)] = &[
+    ("computer", "computer", "computer"),
+    ("folder", "folder", "folder"),
+    ("documents", "folder-documents", "documents"),
+    ("pictures", "folder-pictures", "folder"),
+    ("music", "folder-music", "folder"),
+    ("downloads", "folder-download", "folder"),
+    ("home", "user-home", "home"),
+    ("desktop", "user-desktop", "desktop"),
+    ("trash", "user-trash", "trash"),
+    ("trash-full", "user-trash-full", "trash"),
+    ("program", "application-x-executable", "program"),
+    ("settings", "preferences-system", "settings"),
+    ("find", "system-search", "find"),
+    ("run", "system-run", "run"),
+    ("terminal", "utilities-terminal", "terminal"),
+    ("display", "preferences-desktop-display", "display"),
+    ("warning", "dialog-warning", "warning"),
+    ("error", "dialog-error", "error"),
+    ("question", "dialog-question", "question"),
+    ("file", "text-x-generic", "file"),
+    ("image", "image-x-generic", "file"),
+    ("audio", "audio-x-generic", "file"),
+    ("video", "video-x-generic", "file"),
+    ("archive", "package-x-generic", "file"),
+    ("pdf", "application-pdf", "file"),
+    ("volume", "audio-volume-high-symbolic", "volume"),
+    ("volume-muted", "audio-volume-muted-symbolic", "volume-muted"),
+    ("battery", "battery-full-symbolic", "battery"),
+    ("battery-charging", "battery-full-charging-symbolic", "battery"),
+    ("network", "network-wired-symbolic", "network"),
+    ("wifi", "network-wireless-signal-excellent-symbolic", "network"),
+    ("network-off", "network-offline-symbolic", "network-off"),
+    ("microphone", "microphone-sensitivity-high-symbolic", "microphone"),
+    ("microphone-muted", "microphone-sensitivity-muted-symbolic", "microphone-muted"),
+    ("brightness", "display-brightness-symbolic", "brightness"),
+    ("lock", "system-lock-screen-symbolic", "lock"),
+    ("power", "system-shutdown-symbolic", "power"),
+    ("user", "avatar-default-symbolic", "user"),
+    ("new-folder", "folder-new-symbolic", "folder"),
+    ("new-file", "document-new-symbolic", "file"),
+    ("cut", "edit-cut-symbolic", ""),
+    ("copy", "edit-copy-symbolic", "clipboard"),
+    ("paste", "edit-paste-symbolic", "clipboard"),
+    ("delete", "edit-delete-symbolic", "trash"),
+    ("refresh", "view-refresh-symbolic", ""),
+    ("rename", "document-edit-symbolic", ""),
+    ("properties", "document-properties-symbolic", ""),
+];
+
+/// Ending of theme icons that have one color.
+const SYMBOL_ENDING: &str = "-symbolic";
+/// Pictures of this project that have one color.
+const SYMBOLS: &[&str] = &[
+    "awake",
+    "bell",
+    "bluetooth",
+    "brightness",
+    "clipboard",
+    "microphone",
+    "microphone-muted",
+    "power",
+    "user",
+];
+
+const DARK_THEME_FOLDERS: &[&str] = &[
+    "We10X-dark",
+    "We10X",
+    "hicolor",
+    "Adwaita",
+    "breeze-dark",
+    "breeze",
+    "Papirus",
+    "AdwaitaLegacy",
+];
+const LIGHT_THEME_FOLDERS: &[&str] = &["We10X", "hicolor", "Adwaita", "breeze", "Papirus", "AdwaitaLegacy"];
 const THEME_SIZES: &[&str] = &[
     "scalable", "48x48", "64x64", "128x128", "256x256", "32x32", "512x512", "24x24", "22x22", "16x16", "symbolic",
 ];
@@ -73,6 +176,8 @@ const THEME_GROUPS: &[&str] = &[
     "actions",
     "categories",
     "mimetypes",
+    "mimes",
+    "preferences",
 ];
 
 /// Name of an icon and its size in pixels.
@@ -80,12 +185,45 @@ type IconKey = (String, i32);
 
 #[derive(Default)]
 pub struct Icons {
+    theme: Cell<ThemeKind>,
     cache: RefCell<HashMap<IconKey, Option<Rc<Bitmap>>>>,
 }
 
 impl Icons {
-    /// Returns a built-in picture.
-    pub fn built_in(&self, name: &str, size_px: i32) -> Rc<Bitmap> {
+    /// Chooses icons that stand out on a light or dark background.
+    pub fn set_theme(&self, theme: ThemeKind) {
+        self.theme.set(theme);
+        self.forget();
+    }
+
+    /// Looks for every icon again, such as after a program was installed.
+    pub fn forget(&self) {
+        self.cache.borrow_mut().clear();
+    }
+
+    /// Returns a picture of the desktop itself, from the installed icon theme when it has one. Symbols get the color of the text.
+    pub fn built_in(&self, name: &str, size_px: i32, text_color: Color) -> Rc<Bitmap> {
+        let is_symbol = SYMBOLS.contains(&name);
+        let themed = THEMED.iter().find(|(icon, ..)| *icon == name);
+        let themed_symbol = themed.filter(|(_, theme_name, _)| theme_name.ends_with(SYMBOL_ENDING));
+        let symbol = themed_symbol.and_then(|(_, theme_name, _)| self.named(theme_name, size_px));
+        let Some(symbol) = symbol.or_else(|| is_symbol.then(|| self.drawn(name, size_px))) else {
+            return self.picture(name, size_px);
+        };
+        let key = format!("symbol:{name}:{:06x}", text_color.0);
+        self.cached(&key, size_px, || Some(symbol.in_color(text_color))).unwrap_or(symbol)
+    }
+
+    fn picture(&self, name: &str, size_px: i32) -> Rc<Bitmap> {
+        let themed = THEMED.iter().find(|(icon, ..)| *icon == name);
+        if let Some(found) = themed.and_then(|(_, theme_name, _)| self.named(theme_name, size_px)) {
+            return found;
+        }
+        self.drawn(themed.map_or(name, |(.., fallback)| fallback), size_px)
+    }
+
+    /// Returns a picture drawn for this project.
+    pub fn drawn(&self, name: &str, size_px: i32) -> Rc<Bitmap> {
         self.cached(&format!("builtin:{name}"), size_px, || {
             let (_, svg) = BUILT_IN.iter().find(|(icon, _)| *icon == name)?;
             render_svg(svg, size_px)
@@ -100,7 +238,7 @@ impl Icons {
 
     /// Returns the icon an application asks for, or the generic program picture.
     pub fn application(&self, name: &str, size_px: i32) -> Rc<Bitmap> {
-        self.named(name, size_px).unwrap_or_else(|| self.built_in("program", size_px))
+        self.named(name, size_px).unwrap_or_else(|| self.picture("program", size_px))
     }
 
     /// Returns an icon by theme name or file path.
@@ -108,7 +246,7 @@ impl Icons {
         if name.is_empty() {
             return None;
         }
-        self.cached(name, size_px, || load_file(&find_icon(name)?, size_px))
+        self.cached(name, size_px, || load_file(&find_icon(name, self.theme.get())?, size_px))
     }
 
     fn cached(&self, name: &str, size_px: i32, load: impl FnOnce() -> Option<Bitmap>) -> Option<Rc<Bitmap>> {
@@ -148,33 +286,51 @@ pub fn data_folders() -> Vec<PathBuf> {
     folders
 }
 
-fn find_icon(name: &str) -> Option<PathBuf> {
+/// Returns every folder that holds icons of a theme, best match first. The list is made once.
+fn icon_folders(theme: ThemeKind) -> &'static [PathBuf] {
+    static LIGHT: OnceLock<Vec<PathBuf>> = OnceLock::new();
+    static DARK: OnceLock<Vec<PathBuf>> = OnceLock::new();
+    let (folders, names) = match theme {
+        ThemeKind::Light => (&LIGHT, LIGHT_THEME_FOLDERS),
+        ThemeKind::Dark => (&DARK, DARK_THEME_FOLDERS),
+    };
+    folders.get_or_init(|| {
+        let mut found = Vec::new();
+        let shared = data_folders();
+        for theme in names {
+            for data in &shared {
+                let root = data.join("icons").join(theme);
+                if !root.is_dir() {
+                    continue;
+                }
+                for size in THEME_SIZES {
+                    let by_size = THEME_GROUPS.iter().map(|group| root.join(size).join(group));
+                    let by_group = THEME_GROUPS.iter().map(|group| root.join(group).join(short_size(size)));
+                    found.extend(by_size.chain(by_group).filter(|folder| folder.is_dir()));
+                }
+            }
+        }
+        found.extend(shared.iter().map(|data| data.join("pixmaps")).filter(|folder| folder.is_dir()));
+        found
+    })
+}
+
+/// Turns a size such as 48x48 into the short form some themes use.
+fn short_size(size: &str) -> &str {
+    size.split_once('x')
+        .filter(|(width, height)| width == height)
+        .map_or(size, |(width, _)| width)
+}
+
+fn find_icon(name: &str, theme: ThemeKind) -> Option<PathBuf> {
     if name.starts_with('/') {
         return Some(PathBuf::from(name));
     }
     let name = name.trim_end_matches(".png").trim_end_matches(".svg").trim_end_matches(".xpm");
-    if name.contains('/') {
+    if name.contains('/') || name.is_empty() {
         return None;
     }
-    for data in data_folders() {
-        for theme in THEME_FOLDERS {
-            let theme = data.join("icons").join(theme);
-            if !theme.is_dir() {
-                continue;
-            }
-            for size in THEME_SIZES {
-                for group in THEME_GROUPS {
-                    if let Some(found) = existing_image(&theme.join(size).join(group).join(name)) {
-                        return Some(found);
-                    }
-                }
-            }
-        }
-        if let Some(found) = existing_image(&data.join("pixmaps").join(name)) {
-            return Some(found);
-        }
-    }
-    None
+    icon_folders(theme).iter().find_map(|folder| existing_image(&folder.join(name)))
 }
 
 fn existing_image(path_without_extension: &Path) -> Option<PathBuf> {
@@ -205,7 +361,7 @@ fn render_svg(svg: &[u8], size_px: i32) -> Option<Bitmap> {
 }
 
 pub fn is_in_theme(name: &str) -> bool {
-    find_icon(name).is_some()
+    find_icon(name, ThemeKind::Dark).is_some()
 }
 
 /// Scales a picture to fit a square and centers it.
@@ -244,7 +400,7 @@ mod tests {
     fn every_built_in_icon_draws_something() {
         let icons = Icons::default();
         for (name, _) in BUILT_IN {
-            let bitmap = icons.built_in(name, 32);
+            let bitmap = icons.drawn(name, 32);
             assert!(bitmap.pixels.iter().any(|pixel| pixel >> 24 > 0), "{name} is empty");
         }
     }
@@ -254,12 +410,12 @@ mod tests {
         let icons = Icons::default();
         assert_eq!(
             icons.application("no-such-application", 16).pixels,
-            icons.built_in("program", 16).pixels
+            icons.picture("program", 16).pixels
         );
     }
 
     #[test]
     fn icon_names_cannot_leave_the_icon_folders() {
-        assert_eq!(find_icon("../../../etc/passwd"), None);
+        assert_eq!(find_icon("../../../etc/passwd", ThemeKind::Dark), None);
     }
 }

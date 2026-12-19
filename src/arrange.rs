@@ -76,7 +76,7 @@ impl Rwm {
     fn arrange_window(&mut self, id: WindowId, frame: Rect) {
         self.set_placement(id, Placement::Normal);
         if let Some(managed) = self.windows.get(id) {
-            let content = managed.extents().within(frame);
+            let content = managed.extents(self.shell.painter.theme).within(frame);
             let size = managed.limit_size(content.size);
             self.configure_content(id, Rect::new(content.loc, size));
         }
@@ -112,7 +112,7 @@ impl Rwm {
             if moved != frame
                 && let Some(managed) = self.windows.get(id)
             {
-                let content = managed.extents().within(moved);
+                let content = managed.extents(self.shell.painter.theme).within(moved);
                 self.place_window(id, content.loc);
             }
         }

@@ -3,11 +3,11 @@
 use smithay::utils::{Logical, Point};
 
 use super::{
-    canvas::{Align, Canvas, Edge, Rect, TextStyle, inset, scaled},
+    canvas::{Align, Edge, Rect, TextStyle, inset, scaled},
     menu::keep_inside,
     panel::{Painter, Panel},
     text::Weight,
-    theme::metrics,
+    theme::{Look, metrics},
 };
 use crate::action::WindowId;
 
@@ -23,12 +23,7 @@ impl Tooltip {
 
     /// Shows text centered above a point.
     pub fn show(&mut self, painter: &Painter, text: String, anchor: Point<i32, Logical>, screen: Rect, scale: f64) -> bool {
-        let measure = Canvas::new(
-            Rect::from_size((1, 1).into()),
-            scale,
-            painter.fonts.clone(),
-            painter.theme.palette(),
-        );
+        let measure = painter.measure(scale);
         let lines: Vec<String> = text.lines().map(str::to_owned).collect();
         let widest = lines
             .iter()
@@ -200,12 +195,7 @@ impl NotificationPanel {
     /// Paints the panel with its bottom right corner at a point and returns its height.
     pub fn repaint(&mut self, painter: &Painter, corner: Point<i32, Logical>, scale: f64) -> (bool, i32) {
         let text_width = Self::WIDTH_PX - Self::TEXT_LEFT_PX - 12;
-        let measure = Canvas::new(
-            Rect::from_size((1, 1).into()),
-            scale,
-            painter.fonts.clone(),
-            painter.theme.palette(),
-        );
+        let measure = painter.measure(scale);
         let max_width = (f64::from(text_width) * scale) as f32;
         let mut lines = painter
             .fonts
@@ -247,7 +237,7 @@ impl NotificationPanel {
                 let icon = painter
                     .icons
                     .named(&notification.icon, icon_px)
-                    .unwrap_or_else(|| painter.icons.built_in("information", icon_px));
+                    .unwrap_or_else(|| painter.icons.built_in("information", icon_px, palette.face_text));
                 canvas.bitmap(&icon, rect.loc + Point::from((11, 12)));
                 let row = |index: i32, width: i32| {
                     Rect::new(
@@ -266,8 +256,10 @@ impl NotificationPanel {
                 for (area, part) in parts {
                     match part {
                         NotificationPart::Close => {
-                            canvas.panel(*area, Edge::Raised);
-                            super::frame::draw_close_mark(canvas, *area, false);
+                            if canvas.theme.look == Look::Classic {
+                                canvas.panel(*area, Edge::Raised);
+                            }
+                            super::frame::draw_cross(canvas, *area, 0, palette.face_text);
                         }
                         NotificationPart::Action(index) => {
                             canvas.panel(*area, Edge::Raised);

@@ -82,6 +82,8 @@ pub struct App {
     window_class: String,
     is_hidden: bool,
     opens_web_links: bool,
+    /// Kinds of files the program opens, each followed by a semicolon.
+    file_types: String,
     starts_with_session: bool,
 }
 
@@ -117,6 +119,24 @@ impl AppList {
     pub fn browser(&self) -> Option<&App> {
         let chosen = chosen_browser().and_then(|id| self.get(&id));
         chosen.or_else(|| self.visible().find(|app| app.opens_web_links))
+    }
+
+    /// Returns visible applications that open a kind of file.
+    pub fn that_open(&self, file_type: &str) -> impl Iterator<Item = &App> {
+        self.visible()
+            .filter(move |app| app.file_types.split(';').any(|kind| kind.starts_with(file_type)))
+    }
+
+    pub fn file_manager(&self) -> Option<&App> {
+        self.that_open("inode/directory").find(|app| app.category != Category::Programming)
+    }
+
+    pub fn terminal(&self) -> Option<&App> {
+        let is_terminal = |name: &&str| {
+            self.visible()
+                .find(|app| app.command.first().is_some_and(|command| command == name))
+        };
+        TERMINALS.iter().find_map(is_terminal)
     }
 
     /// Finds the application a window belongs to.
@@ -217,6 +237,7 @@ pub fn parse_app(id: String, text: &str) -> Option<App> {
         keywords: format!("{} {}", localized(&values, "Keywords"), get("GenericName")).to_lowercase(),
         window_class: get("StartupWMClass").to_owned(),
         is_hidden: is_true("NoDisplay") || !can_run,
+        file_types: get("MimeType").to_owned(),
         opens_web_links: get("MimeType").split(';').any(|kind| kind == "x-scheme-handler/https"),
         starts_with_session: can_run && get("X-GNOME-Autostart-enabled") != "false",
         id,

@@ -2,7 +2,11 @@
 
 use std::path::PathBuf;
 
-use crate::ui::theme::ThemeKind;
+use crate::{
+    services::SoundSide,
+    ui::taskbar::TaskbarSide,
+    ui::theme::{Look, ThemeKind},
+};
 
 pub type WindowId = u64;
 
@@ -36,8 +40,74 @@ pub enum PowerCommand {
     Lock,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileCommand {
+    Cut,
+    Copy,
+    CopyPath,
+    Delete,
+    Rename,
+    Properties,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum NewItem {
+    Folder,
+    TextDocument,
+    /// A copy of a file from the Templates folder.
+    FromTemplate(PathBuf),
+}
+
+/// The pages of the panel above the tray.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Network,
+    Bluetooth,
+    Sound,
+    Display,
+    Power,
+    Clipboard,
+    Notifications,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinPlace {
+    Start,
+    Taskbar,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
+    File(FileCommand, PathBuf),
+    New(NewItem),
+    PasteFiles,
+    EmptyTrash,
+    OpenTerminalIn(PathBuf),
+    OpenWith { app: String, path: PathBuf },
+    SortDesktop(&'static str),
+    SetIconSize(i32),
+    ToggleDesktopIcons,
+    SetPinned { place: PinPlace, app: String, is_pinned: bool },
+    ToggleAllApps,
+    OpenPage(Page),
+    SetLook(Look),
+    SetTaskbarSide(TaskbarSide),
+    SetMicrophone(i32),
+    ChangeMicrophone(i32),
+    SetBrightness(i32),
+    SetSoundDevice(SoundSide, String),
+    SetBluetooth(bool),
+    SearchBluetooth(bool),
+    ConnectBluetooth(String),
+    DisconnectBluetooth(String),
+    ForgetBluetooth(String),
+    SetPowerMode(String),
+    KeepAwake(bool),
+    SetQuiet(bool),
+    ClearNotifications,
+    CopyText(String),
+    ClearClipboard,
+    SetScale { screen: String, percent: i32 },
     LaunchApp(String),
     OpenPath(PathBuf),
     RunCommand(String),

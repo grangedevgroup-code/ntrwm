@@ -74,7 +74,7 @@ impl Cursors {
 }
 
 fn built_in_arrow(icons: &Icons, size_px: u32) -> Image {
-    let Bitmap { pixels, .. } = &*icons.built_in("arrow", size_px as i32);
+    let Bitmap { pixels, .. } = &*icons.drawn("arrow", size_px as i32);
     let pixels_rgba = pixels
         .iter()
         .flat_map(|pixel| [(pixel >> 16) as u8, (pixel >> 8) as u8, *pixel as u8, (pixel >> 24) as u8])

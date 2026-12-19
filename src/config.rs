@@ -5,7 +5,10 @@ use std::{collections::BTreeMap, env, fs, io, path::PathBuf};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
-use crate::ui::theme::ThemeKind;
+use crate::ui::{
+    taskbar::TaskbarSide,
+    theme::{Look, Theme, ThemeKind},
+};
 
 const FOLDER_NAME: &str = "ntrwm";
 const FILE_NAME: &str = "config.toml";
@@ -15,8 +18,12 @@ const MAX_SCALE: f64 = 4.0;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    /// One of classic, 7, 8, 10 and 11.
+    pub look: String,
     /// Either light or dark.
     pub theme: String,
+    /// One of bottom, top, left and right.
+    pub taskbar_side: String,
     /// Path of a PNG or JPEG picture. Empty means a plain color.
     pub wallpaper: String,
     /// Command that opens a terminal. Empty means the first installed one.
@@ -25,6 +32,10 @@ pub struct Config {
     /// Minutes without input before the screen turns off. Zero means never.
     pub screen_off_minutes: u32,
     pub lock_with_screen_off: bool,
+    /// Programs on the Start menu by the name of their desktop entry. Missing means a first selection.
+    pub start_pins: Option<Vec<String>>,
+    pub taskbar_pins: Option<Vec<String>>,
+    pub desktop: DesktopSettings,
     pub keyboard: Keyboard,
     pub pointer: Pointer,
     /// Display settings by connector name, such as eDP-1.
@@ -63,15 +74,39 @@ pub struct Display {
     pub y: Option<i32>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DesktopSettings {
+    pub show_icons: bool,
+    pub icon_px: i32,
+    /// One of name, size, type and date.
+    pub sort_by: String,
+}
+
+impl Default for DesktopSettings {
+    fn default() -> Self {
+        Self {
+            show_icons: true,
+            icon_px: 40,
+            sort_by: "name".to_owned(),
+        }
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
-            theme: ThemeKind::Light.name().to_owned(),
+            look: Look::default().name().to_owned(),
+            theme: ThemeKind::default().name().to_owned(),
+            taskbar_side: TaskbarSide::default().name().to_owned(),
             wallpaper: String::new(),
             terminal: String::new(),
-            clock_24_hours: false,
+            clock_24_hours: true,
             screen_off_minutes: 10,
             lock_with_screen_off: true,
+            start_pins: None,
+            taskbar_pins: None,
+            desktop: DesktopSettings::default(),
             keyboard: Keyboard::default(),
             pointer: Pointer::default(),
             displays: BTreeMap::new(),
@@ -132,8 +167,15 @@ impl Config {
         fs::rename(unfinished, path)
     }
 
-    pub fn theme_kind(&self) -> ThemeKind {
-        ThemeKind::from_name(&self.theme).unwrap_or_default()
+    pub fn chosen_taskbar_side(&self) -> TaskbarSide {
+        TaskbarSide::from_name(&self.taskbar_side).unwrap_or_default()
+    }
+
+    pub fn chosen_theme(&self) -> Theme {
+        Theme {
+            look: Look::from_name(&self.look).unwrap_or_default(),
+            kind: ThemeKind::from_name(&self.theme).unwrap_or_default(),
+        }
     }
 
     /// Returns the saved scale of a display, kept within usable limits.
@@ -163,7 +205,7 @@ mod tests {
     #[test]
     fn settings_survive_saving_and_loading() {
         let mut config = Config {
-            theme: "dark".into(),
+            theme: "light".into(),
             ..Config::default()
         };
         config.displays.insert(
@@ -180,7 +222,7 @@ mod tests {
     #[test]
     fn missing_entries_use_defaults() {
         let config: Config = toml::from_str("theme = \"dark\"\n[pointer]\nspeed = 0.5").unwrap();
-        assert_eq!(config.theme_kind(), ThemeKind::Dark);
+        assert_eq!(config.chosen_theme().kind, ThemeKind::Dark);
         assert!(config.pointer.tap_to_click);
     }
 

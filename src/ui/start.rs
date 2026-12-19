@@ -1,0 +1,747 @@
+//! The Start menus of the looks after the classic one.
+
+use smithay::utils::{Logical, Point};
+
+use super::{
+    canvas::{Align, Canvas, Edge, Rect, TextStyle, inset, scaled},
+    menu::keep_inside,
+    panel::{Painter, Panel},
+    taskbar::TaskbarSide,
+    theme::{Color, Look, metrics},
+};
+use crate::action::Action;
+
+const ROW_PX: i32 = 36;
+const HEADER_PX: i32 = 28;
+const RAIL_PX: i32 = 48;
+const FIELD_PX: i32 = 32;
+const TILE_GAP_PX: i32 = 4;
+const PADDING_PX: i32 = 12;
+/// Colors of the tiles in the look that gives each one its own.
+const TILE_COLORS: [Color; 6] = [
+    Color(0x2672EC),
+    Color(0x00A300),
+    Color(0xB91D47),
+    Color(0x603CBA),
+    Color(0xDA532C),
+    Color(0x00747A),
+];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StartApp {
+    pub id: String,
+    pub name: String,
+    pub icon: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StartLink {
+    pub label: &'static str,
+    pub icon: &'static str,
+    pub action: Action,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Entry {
+    Header(char),
+    App(StartApp),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartPart {
+    App(usize),
+    Pin(usize),
+    Link(usize),
+    User,
+    Power,
+    AllApps,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StartModel {
+    entries: Vec<Entry>,
+    pins: Vec<StartApp>,
+    links: Vec<StartLink>,
+    user: String,
+    pub search: String,
+    pub shows_all: bool,
+    first: usize,
+    hovered: Option<StartPart>,
+}
+
+pub struct StartMenu {
+    model: StartModel,
+    layout: Layout,
+    panel: Panel<StartModel>,
+    look: Look,
+    side: TaskbarSide,
+    area: Rect,
+    scale: f64,
+}
+
+#[derive(Default)]
+struct Layout {
+    rect: Rect,
+    parts: Vec<(Rect, StartPart)>,
+    headers: Vec<(Rect, char)>,
+    list: Rect,
+    field: Rect,
+    heading: Rect,
+}
+
+/// Where a part is relative to another one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+impl StartMenu {
+    pub fn new(look: Look, side: TaskbarSide, area: Rect, scale: f64, links: Vec<StartLink>, user: String) -> Self {
+        Self {
+            model: StartModel {
+                entries: Vec::new(),
+                pins: Vec::new(),
+                links,
+                user,
+                search: String::new(),
+                shows_all: false,
+                first: 0,
+                hovered: None,
+            },
+            layout: Layout::default(),
+            panel: Panel::default(),
+            look,
+            side,
+            area,
+            scale,
+        }
+    }
+
+    /// Replaces the programs after the search or the pins changed.
+    pub fn set_apps(&mut self, apps: Vec<StartApp>, pins: Vec<StartApp>) {
+        let is_searching = !self.model.search.is_empty();
+        let has_headers = matches!(self.look, Look::Ten | Look::Eleven) && !is_searching;
+        let mut entries = Vec::new();
+        let mut last = None;
+        for app in apps {
+            let first = app.name.chars().next().unwrap_or('#').to_ascii_uppercase();
+            let letter = if first.is_alphabetic() { first } else { '#' };
+            if has_headers && last.replace(letter) != Some(letter) {
+                entries.push(Entry::Header(letter));
+            }
+            entries.push(Entry::App(app));
+        }
+        self.model.entries = entries;
+        self.model.pins = pins;
+        self.model.first = 0;
+        self.arrange();
+        self.model.hovered = is_searching.then(|| self.first_app()).flatten();
+    }
+
+    pub fn search(&self) -> &str {
+        &self.model.search
+    }
+
+    pub fn change_search(&mut self, change: impl FnOnce(&mut String)) {
+        change(&mut self.model.search);
+    }
+
+    pub fn toggle_all(&mut self) {
+        self.model.shows_all = !self.model.shows_all;
+        self.model.first = 0;
+        self.model.hovered = None;
+        self.arrange();
+    }
+
+    fn first_app(&self) -> Option<StartPart> {
+        let mut parts = self.layout.parts.iter().map(|(_, part)| *part);
+        parts.find(|part| matches!(part, StartPart::App(_)))
+    }
+
+    fn last_app(&self) -> Option<StartPart> {
+        let mut parts = self.layout.parts.iter().rev().map(|(_, part)| *part);
+        parts.find(|part| matches!(part, StartPart::App(_)))
+    }
+
+    pub fn contains(&self, position: Point<f64, Logical>) -> bool {
+        self.layout.rect.to_f64().contains(position)
+    }
+
+    pub fn part_at(&self, position: Point<f64, Logical>) -> Option<StartPart> {
+        let parts = &self.layout.parts;
+        parts
+            .iter()
+            .find(|(rect, _)| rect.to_f64().contains(position))
+            .map(|(_, part)| *part)
+    }
+
+    pub fn part_rect(&self, wanted: StartPart) -> Option<Rect> {
+        self.layout.parts.iter().find(|(_, part)| *part == wanted).map(|(rect, _)| *rect)
+    }
+
+    pub fn hovered(&self) -> Option<StartPart> {
+        self.model.hovered
+    }
+
+    pub fn hover(&mut self, part: Option<StartPart>) {
+        self.model.hovered = part;
+    }
+
+    pub fn app(&self, part: StartPart) -> Option<&StartApp> {
+        match part {
+            StartPart::Pin(index) => self.model.pins.get(index),
+            StartPart::App(index) => match self.model.entries.get(index)? {
+                Entry::App(app) => Some(app),
+                Entry::Header(_) => None,
+            },
+            _ => None,
+        }
+    }
+
+    pub fn link(&self, index: usize) -> Option<&StartLink> {
+        self.model.links.get(index)
+    }
+
+    pub fn scroll(&mut self, rows: i32) {
+        let step = if self.look == Look::Eight { self.grid_columns() as i32 } else { 1 };
+        let last = self.model.entries.len().saturating_sub(1);
+        let first = self.model.first;
+        self.model.first = first.saturating_add_signed((rows * step) as isize).min(last);
+        self.arrange();
+        if rows > 0 && !self.has_more_below() && self.model.first > first + step as usize {
+            self.model.first = first;
+            self.arrange();
+        }
+    }
+
+    fn has_more_below(&self) -> bool {
+        let last = self.model.entries.len().wrapping_sub(1);
+        !self.layout.parts.iter().any(|(_, part)| *part == StartPart::App(last))
+    }
+
+    /// Moves the highlight to the closest part in a direction, and scrolls at the ends of the list.
+    pub fn step(&mut self, step: Step) {
+        let Some(current) = self.model.hovered.and_then(|part| self.part_rect(part)) else {
+            self.model.hovered = self.first_app().or(self.layout.parts.first().map(|(_, part)| *part));
+            return;
+        };
+        let in_list = matches!(self.model.hovered, Some(StartPart::App(_)));
+        let next = self.closest(current, step);
+        let leaves_list = !matches!(next, Some(StartPart::App(_)));
+        if in_list && leaves_list && matches!(step, Step::Up | Step::Down) {
+            let is_down = step == Step::Down;
+            let old = self.model.hovered;
+            while self.model.hovered == old && if is_down { self.has_more_below() } else { self.model.first > 0 } {
+                self.scroll(if is_down { 1 } else { -1 });
+                self.model.hovered = if is_down { self.last_app() } else { self.first_app() };
+            }
+            if self.model.hovered != old {
+                return;
+            }
+        }
+        self.model.hovered = next.or(self.model.hovered);
+    }
+
+    fn closest(&self, from: Rect, step: Step) -> Option<StartPart> {
+        let center = |rect: Rect| (rect.loc.x + rect.size.w / 2, rect.loc.y + rect.size.h / 2);
+        let (x, y) = center(from);
+        let distance = |rect: &Rect| {
+            let (other_x, other_y) = center(*rect);
+            let (along, across) = match step {
+                Step::Up => (y - other_y, x - other_x),
+                Step::Down => (other_y - y, x - other_x),
+                Step::Left => (x - other_x, y - other_y),
+                Step::Right => (other_x - x, y - other_y),
+            };
+            (along > 0).then_some(along + 3 * across.abs())
+        };
+        let candidates = self.layout.parts.iter().filter_map(|(rect, part)| Some((distance(rect)?, *part)));
+        candidates.min_by_key(|(distance, _)| *distance).map(|(_, part)| part)
+    }
+
+    fn arrange(&mut self) {
+        self.layout = match self.look {
+            Look::Seven => self.seven_layout(),
+            Look::Eight => self.eight_layout(),
+            Look::Classic | Look::Ten => self.ten_layout(),
+            Look::Eleven => self.eleven_layout(),
+        };
+    }
+
+    fn corner_rect(&self, width: i32, height: i32) -> Rect {
+        let height = height.min(self.area.size.h);
+        let area = self.area;
+        let x = match self.side {
+            TaskbarSide::Right => area.loc.x + area.size.w - width,
+            _ => area.loc.x,
+        };
+        let y = match self.side {
+            TaskbarSide::Bottom => area.loc.y + area.size.h - height,
+            _ => area.loc.y,
+        };
+        let corner = (x, y);
+        keep_inside(Rect::new(corner.into(), (width, height).into()), self.area)
+    }
+
+    /// Places the list entries that fit into an area.
+    fn place_list(&self, layout: &mut Layout, list: Rect, row_px: i32) {
+        layout.list = list;
+        let mut y = list.loc.y;
+        for (index, entry) in self.model.entries.iter().enumerate().skip(self.model.first) {
+            let height = if matches!(entry, Entry::Header(_)) { HEADER_PX } else { row_px };
+            if y + height > list.loc.y + list.size.h {
+                break;
+            }
+            let row = Rect::new((list.loc.x, y).into(), (list.size.w, height).into());
+            match entry {
+                Entry::Header(letter) => layout.headers.push((row, *letter)),
+                Entry::App(_) => layout.parts.push((row, StartPart::App(index))),
+            }
+            y += height;
+        }
+    }
+
+    fn place_pins(&self, layout: &mut Layout, area: Rect, columns: i32, cell: (i32, i32)) {
+        for index in 0..self.model.pins.len() as i32 {
+            let offset = (
+                (index % columns) * (cell.0 + TILE_GAP_PX),
+                (index / columns) * (cell.1 + TILE_GAP_PX),
+            );
+            let tile = Rect::new(area.loc + Point::from(offset), cell.into());
+            if tile.loc.y + cell.1 <= area.loc.y + area.size.h {
+                layout.parts.push((tile, StartPart::Pin(index as usize)));
+            }
+        }
+    }
+
+    fn ten_layout(&self) -> Layout {
+        const LIST_PX: i32 = 264;
+        const TILE_PX: i32 = 100;
+        let tiles_px = 3 * TILE_PX + 2 * TILE_GAP_PX;
+        let rect = self.corner_rect(RAIL_PX + LIST_PX + tiles_px + 3 * PADDING_PX, 600);
+        let mut layout = Layout { rect, ..Layout::default() };
+        let links = (0..self.model.links.len()).rev().map(StartPart::Link);
+        let rail = std::iter::once(StartPart::Power).chain(links).chain([StartPart::User]);
+        for (index, part) in rail.enumerate() {
+            let y = rect.loc.y + rect.size.h - (index as i32 + 1) * RAIL_PX;
+            layout
+                .parts
+                .push((Rect::new((rect.loc.x, y).into(), (RAIL_PX, RAIL_PX).into()), part));
+        }
+        let top = rect.loc.y + PADDING_PX;
+        let list_x = rect.loc.x + RAIL_PX;
+        layout.field = Rect::new((list_x + 4, top).into(), (LIST_PX - 8, FIELD_PX).into());
+        let list_top = top + FIELD_PX + 8;
+        let list = Rect::new((list_x, list_top).into(), (LIST_PX, rect.loc.y + rect.size.h - list_top - 8).into());
+        self.place_list(&mut layout, list, ROW_PX);
+        let tiles_x = list_x + LIST_PX + PADDING_PX;
+        layout.heading = Rect::new((tiles_x, top).into(), (tiles_px, FIELD_PX).into());
+        let tiles = Rect::new((tiles_x, list_top).into(), (tiles_px, list.size.h).into());
+        self.place_pins(&mut layout, tiles, 3, (TILE_PX, TILE_PX));
+        layout
+    }
+
+    fn seven_layout(&self) -> Layout {
+        const LEFT_PX: i32 = 260;
+        const RIGHT_PX: i32 = 160;
+        let rect = self.corner_rect(LEFT_PX + RIGHT_PX, 520);
+        let mut layout = Layout { rect, ..Layout::default() };
+        let bottom = rect.loc.y + rect.size.h;
+        let left = Rect::new(rect.loc + Point::from((8, 8)), (LEFT_PX - 12, rect.size.h - 96).into());
+        let is_list = self.model.shows_all || !self.model.search.is_empty();
+        if is_list {
+            self.place_list(&mut layout, left, 26);
+        } else {
+            layout.list = left;
+            let width = left.size.w;
+            for index in 0..self.model.pins.len() as i32 {
+                let row = Rect::new(left.loc + Point::from((0, index * 40)), (width, 40).into());
+                if row.loc.y + 40 <= left.loc.y + left.size.h {
+                    layout.parts.push((row, StartPart::Pin(index as usize)));
+                }
+            }
+        }
+        let button = Rect::new((left.loc.x, bottom - 84).into(), (left.size.w, 28).into());
+        layout.parts.push((button, StartPart::AllApps));
+        layout.field = Rect::new((left.loc.x + 4, bottom - 46).into(), (left.size.w - 8, FIELD_PX).into());
+        let right = rect.loc.x + LEFT_PX + 4;
+        let row = |index: i32| Rect::new((right, rect.loc.y + 12 + index * 36).into(), (RIGHT_PX - 12, 34).into());
+        layout.parts.push((row(0), StartPart::User));
+        for index in 0..self.model.links.len() {
+            layout.parts.push((row(index as i32 + 1), StartPart::Link(index)));
+        }
+        let power = Rect::new((right, bottom - 44).into(), (RIGHT_PX - 12, 28).into());
+        layout.parts.push((power, StartPart::Power));
+        layout
+    }
+
+    fn eight_layout(&self) -> Layout {
+        const TILE: (i32, i32) = (150, 110);
+        const EDGE_PX: i32 = 60;
+        let rect = self.area;
+        let mut layout = Layout { rect, ..Layout::default() };
+        let top = rect.loc.y + 32;
+        let right = rect.loc.x + rect.size.w - EDGE_PX;
+        layout.heading = Rect::new((rect.loc.x + EDGE_PX, top).into(), (300, 48).into());
+        layout.field = Rect::new((right - 560, top + 8).into(), (260, FIELD_PX).into());
+        layout
+            .parts
+            .push((Rect::new((right - 280, top).into(), (220, 48).into()), StartPart::User));
+        layout
+            .parts
+            .push((Rect::new((right - 48, top).into(), (48, 48).into()), StartPart::Power));
+        let width = rect.size.w - 2 * EDGE_PX;
+        let mut list_top = top + 72;
+        if self.model.search.is_empty() {
+            let columns = (width / (TILE.0 + TILE_GAP_PX)).max(1);
+            let rows = (self.model.pins.len() as i32).div_euclid(columns) + i32::from(self.model.pins.len() as i32 % columns > 0);
+            let tiles = Rect::new(
+                (rect.loc.x + EDGE_PX, list_top).into(),
+                (width, rows * (TILE.1 + TILE_GAP_PX)).into(),
+            );
+            self.place_pins(&mut layout, tiles, columns, TILE);
+            list_top += tiles.size.h + 28;
+        }
+        let columns = self.grid_columns() as i32;
+        let list = Rect::new(
+            (rect.loc.x + EDGE_PX, list_top).into(),
+            (width, rect.loc.y + rect.size.h - list_top - 16).into(),
+        );
+        layout.list = list;
+        let cell = (width / columns, 48);
+        for index in self.model.first..self.model.entries.len() {
+            let place = (index - self.model.first) as i32;
+            let corner = list.loc + Point::from((place % columns * cell.0, place / columns * cell.1));
+            if corner.y + cell.1 > list.loc.y + list.size.h {
+                break;
+            }
+            layout
+                .parts
+                .push((Rect::new(corner, (cell.0 - 8, cell.1 - 4).into()), StartPart::App(index)));
+        }
+        layout
+    }
+
+    fn grid_columns(&self) -> usize {
+        const CELL_PX: i32 = 230;
+        (((self.area.size.w - 120) / CELL_PX).max(1)) as usize
+    }
+
+    fn eleven_layout(&self) -> Layout {
+        const COLUMNS: i32 = 6;
+        const CELL: (i32, i32) = (88, 88);
+        const EDGE_PX: i32 = 28;
+        const FOOTER_PX: i32 = 60;
+        let width = COLUMNS * (CELL.0 + TILE_GAP_PX) - TILE_GAP_PX + 2 * EDGE_PX;
+        let height = 620.min(self.area.size.h - 2 * PADDING_PX);
+        let area = self.area;
+        let middle = (area.loc.x + (area.size.w - width) / 2, area.loc.y + (area.size.h - height) / 2);
+        let corner = match self.side {
+            TaskbarSide::Bottom => (middle.0, area.loc.y + area.size.h - height - PADDING_PX),
+            TaskbarSide::Top => (middle.0, area.loc.y + PADDING_PX),
+            TaskbarSide::Left => (area.loc.x + PADDING_PX, middle.1),
+            TaskbarSide::Right => (area.loc.x + area.size.w - width - PADDING_PX, middle.1),
+        };
+        let rect = keep_inside(Rect::new(corner.into(), (width, height).into()), self.area);
+        let mut layout = Layout { rect, ..Layout::default() };
+        let (left, inner) = (rect.loc.x + EDGE_PX, width - 2 * EDGE_PX);
+        layout.field = Rect::new((left, rect.loc.y + 24).into(), (inner, 36).into());
+        let heading_y = rect.loc.y + 76;
+        layout.heading = Rect::new((left + 8, heading_y).into(), (200, 28).into());
+        layout.parts.push((
+            Rect::new((left + inner - 100, heading_y).into(), (100, 28).into()),
+            StartPart::AllApps,
+        ));
+        let body = Rect::new((left, heading_y + 40).into(), (inner, height - 76 - 40 - FOOTER_PX - 8).into());
+        if self.model.shows_all || !self.model.search.is_empty() {
+            self.place_list(&mut layout, body, 40);
+        } else {
+            self.place_pins(&mut layout, body, COLUMNS, CELL);
+        }
+        let footer = rect.loc.y + height - FOOTER_PX + 10;
+        layout
+            .parts
+            .push((Rect::new((left, footer).into(), (200, 40).into()), StartPart::User));
+        layout
+            .parts
+            .push((Rect::new((left + inner - 40, footer).into(), (40, 40).into()), StartPart::Power));
+        layout
+    }
+
+    pub fn repaint(&mut self, painter: &Painter) -> bool {
+        let (layout, look, scale) = (&self.layout, self.look, self.scale);
+        self.panel.show(painter, layout.rect, scale, self.model.clone(), |canvas, model| {
+            draw_background(canvas, look, layout);
+            draw_field(canvas, painter, layout.field, &model.search);
+            draw_heading(canvas, look, layout, model);
+            for (rect, letter) in &layout.headers {
+                let label = Rect::new(rect.loc + Point::from((16, 0)), (rect.size.w - 16, rect.size.h).into());
+                canvas.text(&letter.to_string(), label, TextStyle::new(canvas.palette.disabled_text).bold());
+            }
+            for (rect, part) in &layout.parts {
+                draw_part(canvas, painter, look, model, *rect, *part);
+            }
+            draw_scroll_bar(canvas, layout, model);
+        })
+    }
+
+    pub fn panel(&self) -> &Panel<impl PartialEq + use<>> {
+        &self.panel
+    }
+}
+
+/// Text on the full-screen menu is always light because its background is a deep color.
+fn text_color(canvas: &Canvas, look: Look) -> Color {
+    if look == Look::Eight {
+        canvas.palette.desktop_text
+    } else {
+        canvas.palette.face_text
+    }
+}
+
+fn draw_background(canvas: &mut Canvas, look: Look, layout: &Layout) {
+    const EIGHT_BACKGROUND: Color = Color(0x10182B);
+    let palette = canvas.palette;
+    match look {
+        Look::Eight => canvas.fill(layout.rect, EIGHT_BACKGROUND),
+        Look::Seven => {
+            let opacity = canvas.metrics.glass_opacity;
+            canvas.tint(layout.rect, canvas.metrics.window_corner_px, palette.taskbar, opacity.max(235));
+            canvas.outline(layout.rect, canvas.metrics.window_corner_px, palette.outline);
+            let left = Rect::new(
+                layout.rect.loc + Point::from((6, 6)),
+                (layout.list.size.w + 4, layout.rect.size.h - 12).into(),
+            );
+            canvas.round_fill(left, 3, palette.face);
+            canvas.outline(left, 3, palette.outline);
+        }
+        _ => canvas.panel(layout.rect, Edge::RaisedWindow),
+    }
+}
+
+fn draw_field(canvas: &mut Canvas, painter: &Painter, field: Rect, search: &str) {
+    let palette = canvas.palette;
+    let corner_px = canvas.metrics.control_corner_px;
+    canvas.round_fill(field, corner_px, palette.field);
+    canvas.outline(
+        field,
+        corner_px,
+        if search.is_empty() { palette.outline } else { palette.selection },
+    );
+    let icon = painter
+        .icons
+        .built_in("find", scaled(metrics::SMALL_ICON_PX, canvas.scale), palette.field_text);
+    canvas.bitmap(&icon, field.loc + Point::from((10, (field.size.h - metrics::SMALL_ICON_PX) / 2)));
+    let text = Rect::new(field.loc + Point::from((34, 0)), (field.size.w - 42, field.size.h).into());
+    if search.is_empty() {
+        canvas.text("Type to search", text, TextStyle::new(palette.disabled_text));
+    } else {
+        canvas.text(search, text, TextStyle::new(palette.field_text));
+    }
+}
+
+fn draw_heading(canvas: &mut Canvas, look: Look, layout: &Layout, model: &StartModel) {
+    let text = match look {
+        Look::Eight => "Start",
+        _ if !model.search.is_empty() && look == Look::Eleven => "Best matches",
+        _ if model.shows_all && look == Look::Eleven => "All apps",
+        _ => "Pinned",
+    };
+    let color = text_color(canvas, look);
+    canvas.text(text, layout.heading, TextStyle::new(color).bold());
+}
+
+fn draw_part(canvas: &mut Canvas, painter: &Painter, look: Look, model: &StartModel, rect: Rect, part: StartPart) {
+    let palette = canvas.palette;
+    let is_hovered = model.hovered == Some(part);
+    let is_on_glass = look == Look::Seven && matches!(part, StartPart::User | StartPart::Link(_) | StartPart::Power);
+    let mut text = if is_on_glass {
+        palette.desktop_text
+    } else {
+        text_color(canvas, look)
+    };
+    if let (StartPart::Pin(index), Look::Ten | Look::Eight | Look::Eleven) = (part, look) {
+        draw_tile(canvas, painter, look, &model.pins[index], rect, index, is_hovered);
+        return;
+    }
+    if is_hovered {
+        if is_on_glass || look == Look::Eight {
+            canvas.tint(rect, canvas.metrics.control_corner_px, palette.desktop_text, 50);
+        } else {
+            canvas.round_fill(rect, canvas.metrics.control_corner_px, palette.hover);
+            text = palette.hover_text;
+        }
+    }
+    let (label, picture) = match part {
+        StartPart::App(index) => match &model.entries[index] {
+            Entry::App(app) => (app.name.as_str(), Picture::App(&app.icon)),
+            Entry::Header(_) => return,
+        },
+        StartPart::Pin(index) => (model.pins[index].name.as_str(), Picture::App(&model.pins[index].icon)),
+        StartPart::Link(index) => (model.links[index].label, Picture::BuiltIn(model.links[index].icon)),
+        StartPart::User => (model.user.as_str(), Picture::BuiltIn("user")),
+        StartPart::Power => ("Power", Picture::BuiltIn("power")),
+        StartPart::AllApps => {
+            let label = if model.shows_all { "Back" } else { "All apps" };
+            canvas.outline(rect, canvas.metrics.control_corner_px, palette.outline);
+            canvas.text(label, rect, TextStyle::new(text).aligned(Align::Center));
+            return;
+        }
+    };
+    let icon_px = if rect.size.h >= 36 && matches!(picture, Picture::App(_)) {
+        metrics::MEDIUM_ICON_PX
+    } else {
+        metrics::SMALL_ICON_PX
+    };
+    let is_icon_only = rect.size.w <= RAIL_PX;
+    let margin = if is_icon_only { (rect.size.w - icon_px) / 2 } else { 12 };
+    draw_picture(
+        canvas,
+        painter,
+        &picture,
+        rect.loc + Point::from((margin, (rect.size.h - icon_px) / 2)),
+        icon_px,
+        text,
+    );
+    if !is_icon_only {
+        let start = margin + icon_px + 10;
+        let area = Rect::new(rect.loc + Point::from((start, 0)), (rect.size.w - start - 4, rect.size.h).into());
+        canvas.text(label, area, TextStyle::new(text));
+    }
+}
+
+enum Picture<'a> {
+    App(&'a str),
+    BuiltIn(&'static str),
+}
+
+fn draw_picture(canvas: &mut Canvas, painter: &Painter, picture: &Picture<'_>, corner: Point<i32, Logical>, size_px: i32, color: Color) {
+    let size_px = scaled(size_px, canvas.scale);
+    let bitmap = match picture {
+        Picture::App(name) => painter.icons.application(name, size_px),
+        Picture::BuiltIn(name) => painter.icons.built_in(name, size_px, color),
+    };
+    canvas.bitmap(&bitmap, corner);
+}
+
+fn draw_tile(canvas: &mut Canvas, painter: &Painter, look: Look, app: &StartApp, tile: Rect, index: usize, is_hovered: bool) {
+    let palette = canvas.palette;
+    let corner_px = canvas.metrics.control_corner_px;
+    let mut text = palette.face_text;
+    match look {
+        Look::Eight => {
+            canvas.fill(tile, TILE_COLORS[index % TILE_COLORS.len()]);
+            text = palette.desktop_text;
+        }
+        Look::Ten => canvas.fill(tile, palette.edge_light),
+        _ => {}
+    }
+    if is_hovered && look == Look::Eleven {
+        canvas.round_fill(tile, corner_px, palette.hover);
+    } else if is_hovered {
+        canvas.outline(inset(tile, 1), 0, text);
+    }
+    let icon_px = if look == Look::Eight { 48 } else { metrics::LARGE_ICON_PX };
+    let icon_top = (tile.size.h - 22 - icon_px) / 2;
+    let corner = tile.loc + Point::from(((tile.size.w - icon_px) / 2, icon_top.max(6)));
+    draw_picture(canvas, painter, &Picture::App(&app.icon), corner, icon_px, text);
+    let label = Rect::new(
+        (tile.loc.x + 6, tile.loc.y + tile.size.h - 24).into(),
+        (tile.size.w - 12, 20).into(),
+    );
+    let align = if look == Look::Eleven { Align::Center } else { Align::Left };
+    canvas.text(&app.name, label, TextStyle::new(text).aligned(align));
+}
+
+fn draw_scroll_bar(canvas: &mut Canvas, layout: &Layout, model: &StartModel) {
+    const WIDTH_PX: i32 = 3;
+    const MIN_LENGTH_PX: i32 = 24;
+    let shown = layout.parts.iter().filter(|(_, part)| matches!(part, StartPart::App(_))).count() + layout.headers.len();
+    let total = model.entries.len();
+    if shown == 0 || shown >= total {
+        return;
+    }
+    let height = layout.list.size.h;
+    let length = (height * shown as i32 / total as i32).max(MIN_LENGTH_PX);
+    let room = total - shown;
+    let top = (height - length) * model.first.min(room) as i32 / room as i32;
+    let bar = Rect::new(
+        (layout.list.loc.x + layout.list.size.w - WIDTH_PX, layout.list.loc.y + top).into(),
+        (WIDTH_PX, length).into(),
+    );
+    canvas.fill(bar, canvas.palette.edge_dark);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LOOKS: [Look; 4] = [Look::Seven, Look::Eight, Look::Ten, Look::Eleven];
+
+    fn menu(look: Look, count: usize) -> StartMenu {
+        let app = |index: usize| StartApp {
+            id: format!("app{index}"),
+            name: format!("{} App {index}", (b'A' + (index % 26) as u8) as char),
+            icon: String::new(),
+        };
+        let mut menu = StartMenu::new(
+            look,
+            TaskbarSide::Left,
+            Rect::from_size((1280, 680).into()),
+            1.0,
+            Vec::new(),
+            "Me".into(),
+        );
+        menu.set_apps((0..count).map(app).collect(), (0..6).map(app).collect());
+        menu
+    }
+
+    #[test]
+    fn every_part_stays_inside_the_menu() {
+        for look in LOOKS {
+            let menu = menu(look, 200);
+            for (rect, part) in &menu.layout.parts {
+                assert!(menu.layout.rect.contains_rect(*rect), "{part:?} leaves the {look:?} menu");
+            }
+        }
+    }
+
+    #[test]
+    fn the_last_program_can_be_reached() {
+        for look in LOOKS {
+            let mut menu = menu(look, 120);
+            if matches!(look, Look::Seven | Look::Eleven) {
+                menu.toggle_all();
+            }
+            menu.scroll(500);
+            for _ in 0..300 {
+                menu.scroll(1);
+            }
+            assert!(!menu.has_more_below(), "{look:?} hides the last program");
+        }
+    }
+
+    #[test]
+    fn arrow_keys_move_through_the_list() {
+        let mut menu = menu(Look::Ten, 60);
+        menu.change_search(|search| search.push('a'));
+        menu.set_apps(
+            (0..60)
+                .map(|index| StartApp {
+                    id: index.to_string(),
+                    name: index.to_string(),
+                    icon: String::new(),
+                })
+                .collect(),
+            Vec::new(),
+        );
+        assert_eq!(menu.hovered(), Some(StartPart::App(0)));
+        for _ in 0..40 {
+            menu.step(Step::Down);
+        }
+        assert_eq!(menu.hovered(), Some(StartPart::App(40)));
+    }
+}

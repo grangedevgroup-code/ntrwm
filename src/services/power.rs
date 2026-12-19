@@ -41,6 +41,8 @@ pub struct PowerBus {
     system: Connection,
     /// While this is held, the computer waits for the screen to lock before it sleeps.
     sleep_delay: Arc<Mutex<Option<OwnedFd>>>,
+    /// While this is held, the computer does not sleep because nobody uses it.
+    idle_block: Arc<Mutex<Option<OwnedFd>>>,
 }
 
 impl PowerBus {
@@ -48,6 +50,7 @@ impl PowerBus {
         let bus = Self {
             system,
             sleep_delay: Arc::default(),
+            idle_block: Arc::default(),
         };
         bus.delay_sleep();
         let watcher = bus.clone();
@@ -78,14 +81,31 @@ impl PowerBus {
     }
 
     fn delay_sleep(&self) {
-        let arguments = ("sleep", "ntrwm", "Locks the screen first", "delay");
-        let reply = self
-            .system
-            .call_method(Some(LOGIN_SERVICE), LOGIN_PATH, Some(LOGIN_MANAGER), "Inhibit", &arguments);
-        match reply.and_then(|reply| reply.body().deserialize::<OwnedFd>()) {
+        match self.inhibit(("sleep", "ntrwm", "Locks the screen first", "delay")) {
             Ok(delay) => *self.sleep_delay.lock().unwrap_or_else(PoisonError::into_inner) = Some(delay),
             Err(error) => info!(%error, "Sleep will not wait for the screen to lock"),
         }
+    }
+
+    /// Asks the login service to hold something back until the returned file is closed.
+    fn inhibit(&self, arguments: (&str, &str, &str, &str)) -> zbus::Result<OwnedFd> {
+        self.system
+            .call_method(Some(LOGIN_SERVICE), LOGIN_PATH, Some(LOGIN_MANAGER), "Inhibit", &arguments)?
+            .body()
+            .deserialize()
+    }
+
+    /// Keeps the computer from sleeping while nobody uses it, or allows that again.
+    pub fn keep_awake(&self, events: &Sender<ServiceEvent>, is_on: bool) {
+        let block = is_on.then(|| self.inhibit(("idle", "ntrwm", "The user keeps the computer awake", "block")));
+        if let Some(Err(error)) = &block {
+            warn!(%error, "The computer may still sleep");
+            send(
+                events,
+                ServiceEvent::Failed("The screen stays on, but the system may still put the computer to sleep.".to_owned()),
+            );
+        }
+        *self.idle_block.lock().unwrap_or_else(PoisonError::into_inner) = block.and_then(Result::ok);
     }
 
     pub fn allow_sleep(&self) {
@@ -93,11 +113,19 @@ impl PowerBus {
     }
 
     pub fn change_brightness(&self, events: &Sender<ServiceEvent>, percent: i32) {
+        self.write_brightness(events, |current, max| changed_brightness(current, max, percent));
+    }
+
+    pub fn set_brightness(&self, events: &Sender<ServiceEvent>, percent: i32) {
+        self.write_brightness(events, |_, max| changed_brightness(0, max, percent));
+    }
+
+    fn write_brightness(&self, events: &Sender<ServiceEvent>, wanted: impl FnOnce(i64, i64) -> u32) {
         let Some((name, current, max)) = backlight() else {
             send(events, ServiceEvent::Failed("This screen has no brightness control.".to_owned()));
             return;
         };
-        let wanted = changed_brightness(current, max, percent);
+        let wanted = wanted(current, max);
         let arguments = ("backlight", name.as_str(), wanted);
         let interface = "org.freedesktop.login1.Session";
         let path = "/org/freedesktop/login1/session/auto";
@@ -107,7 +135,16 @@ impl PowerBus {
         {
             warn!(%error, "Could not change the brightness");
         }
+        if let Some(percent) = brightness_percent() {
+            send(events, ServiceEvent::Brightness(percent));
+        }
     }
+}
+
+/// Returns the brightness of the built-in screen. None when it cannot be changed.
+pub fn brightness_percent() -> Option<i32> {
+    let (_, current, max) = backlight().filter(|(_, _, max)| *max > 0)?;
+    i32::try_from((current * 100 + max / 2) / max).ok()
 }
 
 /// Returns the name, current and highest brightness of the built-in screen.

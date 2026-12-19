@@ -5,9 +5,11 @@ mod apps;
 mod arrange;
 mod backend;
 mod capture;
+mod clipboard;
 mod clock;
 mod config;
 mod cursor;
+mod files;
 mod focus;
 mod handlers;
 mod idle;
@@ -109,6 +111,7 @@ fn run(mode: Mode) -> Result<(), Box<dyn std::error::Error>> {
     }
     state.outputs_changed();
     state.load_wallpapers();
+    state.watch_desktop_folder();
     state.start_clock();
     state.restart_idle_timer();
     state.start_xwayland();

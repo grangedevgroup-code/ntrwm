@@ -1,6 +1,13 @@
 //! The state shared by every part of the window manager.
 
-use std::{process::Child, sync::Arc, time::Duration};
+use std::{
+    process::Child,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use smithay::{
     desktop::{PopupManager, Space, Window, layer_map_for_output},
@@ -13,7 +20,7 @@ use smithay::{
     reexports::wayland_protocols_misc::server_decoration::server::org_kde_kwin_server_decoration_manager::Mode as KdeMode,
     reexports::{
         calloop::{
-            Interest, LoopHandle, LoopSignal, Mode, PostAction,
+            Interest, LoopHandle, LoopSignal, Mode, PostAction, RegistrationToken,
             generic::Generic,
             timer::{TimeoutAction, Timer},
         },
@@ -80,9 +87,13 @@ use crate::{
     lock::Lock,
     services::{Services, battery},
     shell::Shell,
+    ui::theme::Theme,
     windows::Windows,
     xwayland::Xwayland,
 };
+
+/// Set when a program closed and may have taken its clipboard with it.
+static HAS_CLOSED_CLIENT: AtomicBool = AtomicBool::new(false);
 
 #[derive(Default)]
 pub struct ClientState {
@@ -94,7 +105,9 @@ pub struct ClientState {
 impl ClientData for ClientState {
     fn initialized(&self, _client_id: ClientId) {}
 
-    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
+    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {
+        HAS_CLOSED_CLIENT.store(true, Ordering::Release);
+    }
 }
 
 /// Sandboxed programs cannot watch the screen or other programs' input.
@@ -205,6 +218,13 @@ pub struct Rwm {
     /// Programs started by the desktop that still run.
     pub children: Vec<Child>,
     pub is_session_ready: bool,
+    clock_timer: Option<RegistrationToken>,
+    /// The minute in which the battery and time zone were read.
+    refreshed_minute: u64,
+    /// Kinds of data the clipboard offers now.
+    pub clipboard_types: Vec<String>,
+    /// Set while the newest entry of the clipboard history is what a program offers.
+    pub has_kept_text: bool,
     /// Set when a redraw was asked for while the screens were being drawn.
     is_redraw_waiting: bool,
     pub config: Config,
@@ -250,7 +270,7 @@ impl Rwm {
             cursors: Cursors::load(),
             dnd_icon: None,
             windows: Windows::default(),
-            shell: Shell::new(config.theme_kind()),
+            shell: Shell::new(&config),
             lock: Lock::default(),
             idle: Idle::default(),
             captures: Captures::default(),
@@ -258,6 +278,10 @@ impl Rwm {
             services,
             children: Vec::new(),
             is_session_ready: false,
+            clock_timer: None,
+            refreshed_minute: 0,
+            clipboard_types: Vec::new(),
+            has_kept_text: false,
             is_redraw_waiting: false,
             config,
             handle,
@@ -281,6 +305,9 @@ impl Rwm {
             self.queue_redraw_all();
         }
         self.restart_lock_program_if_gone();
+        if HAS_CLOSED_CLIENT.swap(false, Ordering::AcqRel) {
+            self.keep_lost_clipboard();
+        }
         if let Err(error) = self.display.flush_clients() {
             error!(%error, "Could not send events to programs");
         }
@@ -313,24 +340,36 @@ impl Rwm {
             .cloned()
     }
 
-    /// Updates what changes with time, once a minute.
+    /// Updates the clock, and once a minute what else changes with time.
     pub fn clock_ticked(&mut self) {
-        clock::refresh_time_zone();
-        self.services.battery = battery::read();
-        self.reap_children();
         self.shell.needs_update = true;
+        let minute = clock::current_minute();
+        if std::mem::replace(&mut self.refreshed_minute, minute) != minute {
+            clock::refresh_time_zone();
+            self.services.battery = battery::read();
+            self.reap_children();
+        }
     }
 
-    /// Wakes up at the start of every minute.
+    /// Wakes up at the start of every second, and only once a minute while the screens are off.
     pub fn start_clock(&mut self) {
-        let timer = Timer::from_duration(clock::until_next_minute());
-        let is_started = self.handle.insert_source(timer, |_, (), state| {
-            state.clock_ticked();
-            TimeoutAction::ToDuration(clock::until_next_minute())
-        });
-        if let Err(error) = is_started {
-            error!(%error, "The clock will not change");
+        if let Some(timer) = self.clock_timer.take() {
+            self.handle.remove(timer);
         }
+        let timer = Timer::from_duration(clock::until_next_second());
+        let started = self.handle.insert_source(timer, |_, (), state| {
+            state.clock_ticked();
+            TimeoutAction::ToDuration(if state.idle.screens_are_off() {
+                clock::until_next_minute()
+            } else {
+                clock::until_next_second()
+            })
+        });
+        self.clock_timer = started.inspect_err(|error| error!(%error, "The clock will not change")).ok();
+    }
+
+    pub fn theme(&self) -> Theme {
+        self.shell.painter.theme
     }
 
     pub fn now(&self) -> Duration {

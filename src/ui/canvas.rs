@@ -7,7 +7,7 @@ use smithay::utils::{Logical, Physical, Point, Rectangle, Size};
 use super::{
     icons::Bitmap,
     text::{Fonts, Weight},
-    theme::{Color, Palette, metrics},
+    theme::{Color, Look, Metrics, Palette, Theme, metrics},
 };
 
 pub type Rect = Rectangle<i32, Logical>;
@@ -15,6 +15,9 @@ pub type Rect = Rectangle<i32, Logical>;
 pub const BYTES_PER_PIXEL: usize = 4;
 const OPAQUE: u32 = 0xFF00_0000;
 const FULL_COVERAGE: u32 = 255;
+const WHITE: Color = Color(0xFFFFFF);
+/// Opacity of the light upper half of glass buttons.
+const SHINE_OPACITY: u8 = 40;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Edge {
@@ -76,12 +79,14 @@ pub struct Canvas {
     origin: Point<i32, Logical>,
     pub scale: f64,
     pub fonts: Rc<Fonts>,
+    pub theme: Theme,
     pub palette: &'static Palette,
+    pub metrics: &'static Metrics,
 }
 
 impl Canvas {
     /// Creates an empty buffer that covers a rectangle of the desktop.
-    pub fn new(area: Rect, scale: f64, fonts: Rc<Fonts>, palette: &'static Palette) -> Self {
+    pub fn new(area: Rect, scale: f64, fonts: Rc<Fonts>, theme: Theme) -> Self {
         let size = Size::from((scaled(area.size.w, scale).max(1), scaled(area.size.h, scale).max(1)));
         Self {
             pixels: vec![0; size.w as usize * size.h as usize],
@@ -89,7 +94,9 @@ impl Canvas {
             origin: area.loc,
             scale,
             fonts,
-            palette,
+            theme,
+            palette: theme.palette(),
+            metrics: theme.metrics(),
         }
     }
 
@@ -127,6 +134,10 @@ impl Canvas {
 
     /// Draws an edge just inside a rectangle.
     pub fn edge(&mut self, rect: Rect, edge: Edge) {
+        if self.theme.look != Look::Classic {
+            self.flat_edge(rect, edge);
+            return;
+        }
         let palette = self.palette;
         let (outer, inner) = match edge {
             Edge::Raised => (
@@ -156,10 +167,108 @@ impl Canvas {
         }
     }
 
+    /// Draws the thin outline that newer looks use instead of raised edges.
+    fn flat_edge(&mut self, rect: Rect, edge: Edge) {
+        let corner_px = match edge {
+            Edge::RaisedWindow => self.metrics.menu_corner_px,
+            _ => self.metrics.control_corner_px,
+        };
+        if edge != Edge::ThinRaised {
+            self.outline(rect, corner_px, self.palette.outline);
+        }
+    }
+
     /// Draws a filled button or panel.
     pub fn panel(&mut self, rect: Rect, edge: Edge) {
-        self.fill(rect, self.palette.face);
-        self.edge(rect, edge);
+        let palette = self.palette;
+        if self.theme.look == Look::Classic {
+            self.fill(rect, palette.face);
+            self.edge(rect, edge);
+            return;
+        }
+        match edge {
+            Edge::RaisedWindow => self.round_fill(rect, self.metrics.menu_corner_px, palette.face),
+            Edge::Pressed => self.round_fill(rect, self.metrics.control_corner_px, palette.hover),
+            _ => self.button_face(rect),
+        }
+        self.flat_edge(rect, edge);
+    }
+
+    fn button_face(&mut self, rect: Rect) {
+        let (color, corner_px) = (self.palette.button, self.metrics.control_corner_px);
+        self.round_fill(rect, corner_px, color);
+        if self.theme.look == Look::Seven {
+            let upper = Rect::new(rect.loc, (rect.size.w, rect.size.h / 2).into());
+            self.tint(upper, corner_px, WHITE, SHINE_OPACITY);
+        }
+    }
+
+    pub fn round_fill(&mut self, rect: Rect, corner_px: i32, color: Color) {
+        self.tint(rect, corner_px, color, u8::MAX);
+    }
+
+    /// Blends a color over a rectangle with smooth round corners.
+    pub fn tint(&mut self, rect: Rect, corner_px: i32, color: Color, opacity: u8) {
+        let area = self.to_pixels(rect);
+        let radius = scaled(corner_px, self.scale);
+        for y in 0..area.size.h {
+            for x in 0..area.size.w {
+                let coverage = corner_coverage((x, y), (area.size.w, area.size.h), radius) * f32::from(opacity);
+                self.blend(area.loc.x + x, area.loc.y + y, color, coverage.round() as u32);
+            }
+        }
+    }
+
+    /// Draws a hairline just inside a rectangle with round corners.
+    pub fn outline(&mut self, rect: Rect, corner_px: i32, color: Color) {
+        let area = self.to_pixels(rect);
+        let (line, radius) = (self.line_px(), scaled(corner_px, self.scale));
+        let (width, height) = (area.size.w, area.size.h);
+        let reach = radius.max(line);
+        for y in 0..height {
+            let is_end_row = y < reach || y >= height - reach;
+            for x in 0..width {
+                if !is_end_row && x >= line && x < width - line {
+                    continue;
+                }
+                let outer = corner_coverage((x, y), (width, height), radius);
+                let is_inside = x >= line && y >= line && x < width - line && y < height - line;
+                let inner = if is_inside {
+                    corner_coverage((x - line, y - line), (width - 2 * line, height - 2 * line), (radius - line).max(0))
+                } else {
+                    0.0
+                };
+                let coverage = (outer - inner).max(0.0) * FULL_COVERAGE as f32;
+                self.blend(area.loc.x + x, area.loc.y + y, color, coverage.round() as u32);
+            }
+        }
+    }
+
+    /// Fills a rectangle with a see-through color, replacing what was there.
+    pub fn glass(&mut self, rect: Rect, color: Color, opacity: u8) {
+        self.clear(rect);
+        self.tint(rect, 0, color, opacity);
+    }
+
+    /// Makes the pixels outside the round upper corners of a window see-through.
+    pub fn cut_upper_corners(&mut self, window: Rect, corner_px: i32) {
+        let area = self.to_pixels(window);
+        let radius = scaled(corner_px, self.scale);
+        for y in 0..radius {
+            for x in (0..radius).chain(area.size.w - radius..area.size.w) {
+                let coverage = corner_coverage((x, y), (area.size.w, area.size.h), radius);
+                self.fade(area.loc.x + x, area.loc.y + y, coverage);
+            }
+        }
+    }
+
+    fn fade(&mut self, x: i32, y: i32, coverage: f32) {
+        if x < 0 || y < 0 || x >= self.size.w || y >= self.size.h {
+            return;
+        }
+        let pixel = &mut self.pixels[(y * self.size.w + x) as usize];
+        let channels = pixel.to_be_bytes().map(|channel| (f32::from(channel) * coverage).round() as u8);
+        *pixel = u32::from_be_bytes(channels);
     }
 
     /// Fills an area with a fine two-color pattern.
@@ -252,7 +361,7 @@ impl Canvas {
     /// Draws text that reads from the bottom to the top, starting at the bottom of a rectangle.
     pub fn rising_text(&mut self, text: &str, rect: Rect, style: TextStyle) {
         let flat = Rect::from_size((rect.size.h, rect.size.w).into());
-        let mut line = Canvas::new(flat, self.scale, self.fonts.clone(), self.palette);
+        let mut line = Canvas::new(flat, self.scale, self.fonts.clone(), self.theme);
         line.text(text, flat, style);
         let area = self.to_pixels(rect);
         for (index, pixel) in line.pixels.iter().enumerate().filter(|(_, pixel)| **pixel >> 24 > 0) {
@@ -336,6 +445,9 @@ impl Canvas {
     }
 
     fn blend(&mut self, x: i32, y: i32, color: Color, coverage: u32) {
+        if coverage == 0 {
+            return;
+        }
         let premultiply = |channel: u8| u32::from(channel) * coverage / FULL_COVERAGE;
         let pixel = coverage << 24 | premultiply(color.red()) << 16 | premultiply(color.green()) << 8 | premultiply(color.blue());
         self.blend_premultiplied(x, y, pixel);
@@ -351,6 +463,17 @@ impl Canvas {
             |shift: u32| ((pixel >> shift & 0xFF) + (*target >> shift & 0xFF) * uncovered / FULL_COVERAGE).min(FULL_COVERAGE) << shift;
         *target = mix(24) | mix(16) | mix(8) | mix(0);
     }
+}
+
+/// Returns how much of a pixel is inside a rectangle with round corners, from 0 to 1.
+fn corner_coverage((x, y): (i32, i32), (width, height): (i32, i32), radius: i32) -> f32 {
+    let from_edge = |position: i32, length: i32| radius - position.min(length - 1 - position);
+    let (across, down) = (from_edge(x, width), from_edge(y, height));
+    if across <= 0 || down <= 0 {
+        return 1.0;
+    }
+    let distance = (across as f32 - 0.5).hypot(down as f32 - 0.5);
+    (radius as f32 - distance + 0.5).clamp(0.0, 1.0)
 }
 
 pub fn scaled(length: i32, scale: f64) -> i32 {
@@ -380,7 +503,10 @@ mod tests {
             Rect::from_size((20, 10).into()),
             scale,
             Rc::new(Fonts::load()),
-            ThemeKind::Light.palette(),
+            Theme {
+                look: Look::Classic,
+                kind: ThemeKind::Light,
+            },
         )
     }
 

@@ -6,15 +6,16 @@ use smithay::{
 };
 
 use super::{
-    canvas::{Canvas, Edge, Rect, TextStyle, scaled},
+    canvas::{Align, Canvas, Edge, Rect, TextStyle, scaled},
     panel::{Painter, Panel},
-    theme::{Color, metrics},
+    theme::{Color, Look, Theme, metrics},
 };
 
-const BORDER_PX: i32 = metrics::FRAME_BORDER_PX;
-const TITLE_PX: i32 = metrics::TITLE_BAR_PX;
+/// Color of the close button under the pointer in the flat looks.
+const CLOSE_COLOR: Color = Color(0xE81123);
+const CLOSE_TEXT: Color = Color(0xFFFFFF);
 /// Invisible space around a window that still resizes it.
-const GRAB_MARGIN_PX: i32 = 4;
+const GRAB_MARGIN_PX: i32 = 6;
 /// Distance from a corner in which dragging an edge resizes both sides.
 const CORNER_PX: i32 = 18;
 
@@ -53,18 +54,22 @@ pub struct Extents {
 }
 
 impl Extents {
-    pub const NORMAL: Self = Self {
-        left: BORDER_PX,
-        right: BORDER_PX,
-        top: BORDER_PX + TITLE_PX,
-        bottom: BORDER_PX,
-    };
-    pub const MAXIMIZED: Self = Self {
-        left: 0,
-        right: 0,
-        top: TITLE_PX,
-        bottom: 0,
-    };
+    pub fn normal(theme: Theme) -> Self {
+        let metrics = theme.metrics();
+        Self {
+            left: metrics.border_px,
+            right: metrics.border_px,
+            top: metrics.border_px + metrics.title_bar_px,
+            bottom: metrics.border_px,
+        }
+    }
+
+    pub fn maximized(theme: Theme) -> Self {
+        Self {
+            top: theme.metrics().title_bar_px,
+            ..Self::default()
+        }
+    }
 
     pub fn around(self, content: Rect) -> Rect {
         let size = (content.size.w + self.left + self.right, content.size.h + self.top + self.bottom);
@@ -89,6 +94,8 @@ pub struct FrameModel {
     pub is_maximized: bool,
     pub can_maximize: bool,
     pub pressed: Option<FramePart>,
+    /// The button under the pointer.
+    pub hovered: Option<FramePart>,
 }
 
 /// A frame is four strips so that large windows do not need large pictures.
@@ -100,7 +107,7 @@ pub struct Frame {
 impl Frame {
     /// Paints the strips that changed. Returns whether any did.
     pub fn show(&mut self, painter: &Painter, content: Rect, scale: f64, model: &FrameModel) -> bool {
-        let extents = if model.is_maximized { Extents::MAXIMIZED } else { Extents::NORMAL };
+        let extents = frame_extents(painter.theme, model.is_maximized);
         let outer = extents.around(content);
         let mut has_changed = false;
         for (index, strip) in strips(outer, extents).into_iter().enumerate() {
@@ -111,12 +118,12 @@ impl Frame {
             let is_title = index == 0;
             let shown = if is_title { model.clone() } else { border_model(model) };
             has_changed |= self.strips[index].show(painter, strip, scale, shown, |canvas, model| {
-                canvas.fill(strip, canvas.palette.face);
-                if !model.is_maximized {
-                    canvas.edge(outer, Edge::RaisedWindow);
-                }
+                draw_border(canvas, strip, outer, model);
                 if is_title {
                     draw_title(canvas, painter, outer, model);
+                    if !model.is_maximized {
+                        canvas.cut_upper_corners(outer, canvas.metrics.window_corner_px);
+                    }
                 }
             });
         }
@@ -146,10 +153,11 @@ fn border_model(model: &FrameModel) -> FrameModel {
     FrameModel {
         title: String::new(),
         icon: String::new(),
-        is_active: false,
+        is_active: model.is_active,
         is_maximized: model.is_maximized,
         can_maximize: false,
         pressed: None,
+        hovered: None,
     }
 }
 
@@ -166,41 +174,80 @@ fn strips(outer: Rect, extents: Extents) -> [Option<Rect>; 4] {
     ]
 }
 
-struct TitleLayout {
-    bar: Rect,
-    icon: Rect,
-    minimize: Rect,
-    maximize: Rect,
-    close: Rect,
+fn frame_extents(theme: Theme, is_maximized: bool) -> Extents {
+    if is_maximized {
+        Extents::maximized(theme)
+    } else {
+        Extents::normal(theme)
+    }
 }
 
-fn title_layout(outer: Rect, is_maximized: bool) -> TitleLayout {
-    let border = if is_maximized { 0 } else { BORDER_PX };
+fn title_color(canvas: &Canvas, is_active: bool) -> Color {
+    if is_active {
+        canvas.palette.active_title
+    } else {
+        canvas.palette.inactive_title
+    }
+}
+
+fn draw_border(canvas: &mut Canvas, strip: Rect, outer: Rect, model: &FrameModel) {
+    if canvas.theme.look == Look::Classic {
+        canvas.fill(strip, canvas.palette.face);
+        if !model.is_maximized {
+            canvas.edge(outer, Edge::RaisedWindow);
+        }
+        return;
+    }
+    let (color, opacity) = (title_color(canvas, model.is_active), canvas.metrics.glass_opacity);
+    canvas.glass(strip, color, opacity);
+    if !model.is_maximized {
+        canvas.outline(outer, canvas.metrics.window_corner_px, canvas.palette.outline);
+    }
+}
+
+pub struct TitleLayout {
+    pub bar: Rect,
+    pub icon: Rect,
+    minimize: Rect,
+    maximize: Rect,
+    pub close: Rect,
+}
+
+pub fn title_layout(outer: Rect, is_maximized: bool, theme: Theme) -> TitleLayout {
+    let sizes = theme.metrics();
+    let border = if is_maximized { 0 } else { sizes.border_px };
     let bar = Rect::new(
         outer.loc + Point::from((border, border)),
-        (outer.size.w - 2 * border, TITLE_PX).into(),
+        (outer.size.w - 2 * border, sizes.title_bar_px).into(),
     );
-    let (width, height) = (metrics::TITLE_BUTTON_WIDTH_PX, metrics::TITLE_BUTTON_HEIGHT_PX);
-    let margin = (TITLE_PX - height) / 2;
-    let button = |from_right: i32| {
-        let x = bar.loc.x + bar.size.w - margin - from_right - width;
-        Rect::new((x, bar.loc.y + margin).into(), (width, height).into())
+    let (width, height) = sizes.title_button_px;
+    // Classic buttons float in the bar, and newer ones hang from its top edge.
+    let (margin, gap) = if theme.look == Look::Classic {
+        ((sizes.title_bar_px - height) / 2, 2)
+    } else {
+        (0, 0)
     };
+    let right = bar.loc.x + bar.size.w - margin;
+    let button = |x: i32, width: i32| Rect::new((x, bar.loc.y + margin).into(), (width, height).into());
+    let close_x = right - sizes.close_button_px;
+    let maximize_x = close_x - gap - width;
+    let icon_margin = (sizes.title_bar_px - metrics::SMALL_ICON_PX) / 2;
     TitleLayout {
         bar,
         icon: Rect::new(
-            bar.loc + Point::from((3, 3)),
+            bar.loc + Point::from((icon_margin, icon_margin)),
             (metrics::SMALL_ICON_PX, metrics::SMALL_ICON_PX).into(),
         ),
-        close: button(0),
-        maximize: button(width + 2),
-        minimize: button(2 * width + 2),
+        close: button(close_x, sizes.close_button_px),
+        maximize: button(maximize_x, width),
+        minimize: button(maximize_x - width, width),
     }
 }
 
 /// Finds the part of a frame at a position. The position may be slightly outside the frame.
-pub fn part_at(content: Rect, is_maximized: bool, can_resize: bool, position: Point<f64, Logical>) -> Option<FramePart> {
-    let extents = if is_maximized { Extents::MAXIMIZED } else { Extents::NORMAL };
+pub fn part_at(content: Rect, theme: Theme, is_maximized: bool, can_resize: bool, position: Point<f64, Logical>) -> Option<FramePart> {
+    let extents = frame_extents(theme, is_maximized);
+    let border = theme.metrics().border_px;
     let outer = extents.around(content);
     let margin = if can_resize { GRAB_MARGIN_PX } else { 0 };
     let reach = Rect::new(
@@ -210,9 +257,11 @@ pub fn part_at(content: Rect, is_maximized: bool, can_resize: bool, position: Po
     if !reach.to_f64().contains(position) {
         return None;
     }
-    let layout = title_layout(outer, is_maximized);
+    let layout = title_layout(outer, is_maximized, theme);
     let is_in = |rect: Rect| rect.to_f64().contains(position);
+    let is_on_top_edge = can_resize && position.y < f64::from(outer.loc.y + border.min(2));
     match () {
+        () if is_on_top_edge => {}
         () if is_in(layout.close) => return Some(FramePart::Close),
         () if is_in(layout.maximize) => return Some(FramePart::Maximize),
         () if is_in(layout.minimize) => return Some(FramePart::Minimize),
@@ -226,10 +275,10 @@ pub fn part_at(content: Rect, is_maximized: bool, can_resize: bool, position: Po
     }
     let x = position.x as i32 - outer.loc.x;
     let y = position.y as i32 - outer.loc.y;
-    let on_left = x < BORDER_PX;
-    let on_right = x >= outer.size.w - BORDER_PX;
-    let on_top = y < BORDER_PX;
-    let on_bottom = y >= outer.size.h - BORDER_PX;
+    let on_left = x < border;
+    let on_right = x >= outer.size.w - border;
+    let on_top = y < border;
+    let on_bottom = y >= outer.size.h - border;
     let on_side = on_left || on_right;
     let on_end = on_top || on_bottom;
     Some(FramePart::Border(Sides {
@@ -242,84 +291,159 @@ pub fn part_at(content: Rect, is_maximized: bool, can_resize: bool, position: Po
 
 fn draw_title(canvas: &mut Canvas, painter: &Painter, outer: Rect, model: &FrameModel) {
     let palette = canvas.palette;
-    let layout = title_layout(outer, model.is_maximized);
-    let (background, text) = if model.is_active {
-        (palette.active_title, palette.active_title_text)
+    let layout = title_layout(outer, model.is_maximized, canvas.theme);
+    let is_classic = canvas.theme.look == Look::Classic;
+    let text = if model.is_active {
+        palette.active_title_text
     } else {
-        (palette.inactive_title, palette.inactive_title_text)
+        palette.inactive_title_text
     };
-    canvas.fill(layout.bar, background);
+    if is_classic {
+        canvas.fill(layout.bar, title_color(canvas, model.is_active));
+    }
     let icon = painter.icons.application(&model.icon, scaled(metrics::SMALL_ICON_PX, canvas.scale));
     canvas.bitmap(&icon, layout.icon.loc);
-    let label_x = layout.icon.loc.x + layout.icon.size.w + 4;
-    let label = Rect::new(
-        (label_x, layout.bar.loc.y).into(),
-        ((layout.minimize.loc.x - label_x - 4).max(0), TITLE_PX).into(),
-    );
-    canvas.text(&model.title, label, TextStyle::new(text).bold());
-
+    draw_title_text(canvas, &layout, &model.title, text);
     for (part, button) in [
         (FramePart::Minimize, layout.minimize),
         (FramePart::Maximize, layout.maximize),
         (FramePart::Close, layout.close),
     ] {
-        let is_pressed = model.pressed == Some(part);
-        canvas.panel(button, if is_pressed { Edge::Pressed } else { Edge::Raised });
+        let state = ButtonState {
+            is_pressed: model.pressed == Some(part),
+            is_hovered: model.hovered == Some(part),
+            is_active: model.is_active,
+        };
+        let is_enabled = part != FramePart::Maximize || model.can_maximize;
+        let color = draw_title_button(canvas, button, part, state, if is_enabled { text } else { palette.disabled_text });
+        let shift = i32::from(is_classic && state.is_pressed);
         match part {
-            FramePart::Minimize => draw_minimize_mark(canvas, button, is_pressed),
-            FramePart::Maximize if model.is_maximized => draw_restore_mark(canvas, button, is_pressed),
-            FramePart::Maximize => draw_maximize_mark(canvas, button, is_pressed, model.can_maximize),
-            _ => draw_close_mark(canvas, button, is_pressed),
+            FramePart::Minimize => draw_minimize_mark(canvas, button, shift, color),
+            FramePart::Maximize if model.is_maximized => draw_restore_mark(canvas, button, shift, color),
+            FramePart::Maximize => draw_maximize_mark(canvas, button, shift, color),
+            _ => draw_cross(canvas, button, shift, color),
         }
     }
 }
 
-/// Returns where a button mark starts. Pressed marks move down and right by one pixel.
-fn mark_origin(button: Rect, offset: (i32, i32), is_pressed: bool) -> Point<i32, Logical> {
-    let shift = i32::from(is_pressed);
-    button.loc + Point::from((offset.0 + shift, offset.1 + shift))
+fn draw_title_text(canvas: &mut Canvas, layout: &TitleLayout, title: &str, color: Color) {
+    let start = layout.icon.loc.x + layout.icon.size.w + 6;
+    let end = layout.minimize.loc.x - 4;
+    let label = Rect::new((start, layout.bar.loc.y).into(), ((end - start).max(0), layout.bar.size.h).into());
+    let mut style = TextStyle::new(color);
+    if canvas.theme.look == Look::Classic {
+        style = style.bold();
+    }
+    if canvas.metrics.has_centered_title {
+        style = style.aligned(Align::Center);
+    }
+    canvas.text(title, label, style);
 }
 
-fn draw_minimize_mark(canvas: &mut Canvas, button: Rect, is_pressed: bool) {
-    let origin = mark_origin(button, (5, 11), is_pressed);
-    canvas.fill(Rect::new(origin, (7, 2).into()), canvas.palette.face_text);
+#[derive(Clone, Copy)]
+pub struct ButtonState {
+    pub is_pressed: bool,
+    pub is_hovered: bool,
+    pub is_active: bool,
 }
 
-fn draw_maximize_mark(canvas: &mut Canvas, button: Rect, is_pressed: bool, is_enabled: bool) {
+/// Draws the area behind a title bar button and returns the color of its mark.
+pub fn draw_title_button(canvas: &mut Canvas, button: Rect, part: FramePart, state: ButtonState, text: Color) -> Color {
     let palette = canvas.palette;
-    let color = if is_enabled { palette.face_text } else { palette.disabled_text };
-    draw_small_window(canvas, mark_origin(button, (4, 3), is_pressed), (10, 10), color);
+    let is_close = part == FramePart::Close;
+    let is_lit = state.is_hovered || state.is_pressed;
+    match canvas.theme.look {
+        Look::Classic => {
+            canvas.panel(button, if state.is_pressed { Edge::Pressed } else { Edge::Raised });
+            if text == palette.disabled_text { text } else { palette.face_text }
+        }
+        Look::Seven | Look::Eight if is_close && (state.is_active || is_lit) => {
+            canvas.fill(button, if is_lit { CLOSE_COLOR } else { Color(0xC75050) });
+            if canvas.theme.look == Look::Seven {
+                let upper = Rect::new(button.loc, (button.size.w, button.size.h / 2).into());
+                canvas.tint(upper, 0, CLOSE_TEXT, 70);
+                canvas.outline(button, 0, palette.outline);
+            }
+            CLOSE_TEXT
+        }
+        Look::Seven => {
+            canvas.tint(button, 0, CLOSE_TEXT, if is_lit { 110 } else { 45 });
+            canvas.outline(button, 0, palette.outline);
+            text
+        }
+        _ if is_lit && is_close => {
+            canvas.fill(button, CLOSE_COLOR);
+            CLOSE_TEXT
+        }
+        _ if is_lit => {
+            canvas.fill(button, palette.hover);
+            palette.hover_text
+        }
+        _ => text,
+    }
 }
 
-fn draw_restore_mark(canvas: &mut Canvas, button: Rect, is_pressed: bool) {
-    let (color, face) = (canvas.palette.face_text, canvas.palette.face);
-    draw_small_window(canvas, mark_origin(button, (6, 3), is_pressed), (8, 7), color);
-    let front = mark_origin(button, (4, 6), is_pressed);
-    canvas.fill(Rect::new(front, (8, 7).into()), face);
-    draw_small_window(canvas, front, (8, 7), color);
+/// Returns a centered area for a mark. Pressed classic marks move down and right.
+fn mark_area(button: Rect, (width, height): (i32, i32), shift: i32) -> Rect {
+    let corner = (
+        button.loc.x + (button.size.w - width) / 2 + shift,
+        button.loc.y + (button.size.h - height) / 2 + shift,
+    );
+    Rect::new(corner.into(), (width, height).into())
 }
 
-fn draw_small_window(canvas: &mut Canvas, origin: Point<i32, Logical>, (width, height): (i32, i32), color: Color) {
-    let (x, y) = (origin.x, origin.y);
-    canvas.fill(Rect::new((x, y).into(), (width, 2).into()), color);
-    canvas.fill(Rect::new((x, y).into(), (1, height).into()), color);
-    canvas.fill(Rect::new((x + width - 1, y).into(), (1, height).into()), color);
-    canvas.fill(Rect::new((x, y + height - 1).into(), (width, 1).into()), color);
+fn draw_minimize_mark(canvas: &mut Canvas, button: Rect, shift: i32, color: Color) {
+    if canvas.theme.look == Look::Classic {
+        let mark = button.loc + Point::from((5 + shift, 11 + shift));
+        canvas.fill(Rect::new(mark, (7, 2).into()), color);
+    } else {
+        canvas.fill(mark_area(button, (10, 1), 0), color);
+    }
 }
 
-pub fn draw_close_mark(canvas: &mut Canvas, button: Rect, is_pressed: bool) {
-    const SIZE_PX: i32 = 8;
-    let color = canvas.palette.face_text;
-    let origin = mark_origin(button, (5, 4), is_pressed);
+fn draw_maximize_mark(canvas: &mut Canvas, button: Rect, shift: i32, color: Color) {
+    let area = mark_area(button, (10, 10), shift);
+    draw_small_window(canvas, area, color);
+}
+
+fn draw_restore_mark(canvas: &mut Canvas, button: Rect, shift: i32, color: Color) {
+    let area = mark_area(button, (10, 10), shift);
+    let side = (8, 8);
+    canvas.fill(Rect::new(area.loc + Point::from((2, 0)), (8, 1).into()), color);
+    canvas.fill(Rect::new(area.loc + Point::from((9, 0)), (1, 8).into()), color);
+    draw_small_window(canvas, Rect::new(area.loc + Point::from((0, 2)), side.into()), color);
+}
+
+fn draw_small_window(canvas: &mut Canvas, area: Rect, color: Color) {
+    canvas.outline(area, 0, color);
+    if canvas.theme.look == Look::Classic {
+        canvas.fill(Rect::new(area.loc, (area.size.w, 2).into()), color);
+    }
+}
+
+/// Draws the cross that closes something in the middle of an area.
+pub fn draw_cross(canvas: &mut Canvas, button: Rect, shift: i32, color: Color) {
+    const SIZE_PX: i32 = 9;
+    let width = if canvas.theme.look == Look::Classic { 2 } else { 1 };
+    let origin = mark_area(button, (SIZE_PX, SIZE_PX), shift).loc;
     for step in 0..SIZE_PX {
-        canvas.fill(Rect::new(origin + Point::from((step, step)), (2, 1).into()), color);
-        canvas.fill(Rect::new(origin + Point::from((SIZE_PX - 1 - step, step)), (2, 1).into()), color);
+        canvas.fill(Rect::new(origin + Point::from((step, step)), (width, 1).into()), color);
+        canvas.fill(
+            Rect::new(origin + Point::from((SIZE_PX - 1 - step, step)), (width, 1).into()),
+            color,
+        );
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::theme::ThemeKind;
+
+    const CLASSIC: Theme = Theme {
+        look: Look::Classic,
+        kind: ThemeKind::Light,
+    };
 
     fn content() -> Rect {
         Rect::new((104, 126).into(), (400, 300).into())
@@ -327,14 +451,14 @@ mod tests {
 
     #[test]
     fn frame_and_content_sizes_convert_both_ways() {
-        let outer = Extents::NORMAL.around(content());
+        let outer = Extents::normal(CLASSIC).around(content());
         assert_eq!(outer, Rect::new((100, 100).into(), (408, 330).into()));
-        assert_eq!(Extents::NORMAL.within(outer), content());
+        assert_eq!(Extents::normal(CLASSIC).within(outer), content());
     }
 
     #[test]
     fn finds_buttons_title_and_borders() {
-        let at = |x: f64, y: f64| part_at(content(), false, true, (x, y).into());
+        let at = |x: f64, y: f64| part_at(content(), CLASSIC, false, true, (x, y).into());
         assert_eq!(at(495.0, 115.0), Some(FramePart::Close));
         assert_eq!(at(300.0, 115.0), Some(FramePart::Title));
         assert_eq!(at(300.0, 250.0), None);
@@ -358,7 +482,7 @@ mod tests {
 
     #[test]
     fn corners_are_easy_to_grab() {
-        let part = part_at(content(), false, true, (112.0, 101.0).into());
+        let part = part_at(content(), CLASSIC, false, true, (112.0, 101.0).into());
         assert_eq!(
             part,
             Some(FramePart::Border(Sides {
@@ -371,6 +495,9 @@ mod tests {
 
     #[test]
     fn fixed_size_windows_have_no_resize_borders() {
-        assert_eq!(part_at(content(), false, false, (101.0, 250.0).into()), Some(FramePart::Title));
+        assert_eq!(
+            part_at(content(), CLASSIC, false, false, (101.0, 250.0).into()),
+            Some(FramePart::Title)
+        );
     }
 }

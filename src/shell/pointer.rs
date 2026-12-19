@@ -17,14 +17,17 @@ use smithay::{
 use tracing::warn;
 
 use crate::{
-    action::{Action, WindowCommand, WindowId},
+    action::{Action, Page, WindowCommand, WindowId},
     clock,
     input::MouseButton,
     services::TrayClick,
     state::Rwm,
     ui::{
+        flyout::{Flyout, FlyoutPart},
         frame::{FramePart, Sides, part_at},
+        menu::Anchor,
         overlays::NotificationPart,
+        start::StartPart,
         taskbar::TaskbarPart,
     },
     windows::Placement,
@@ -39,6 +42,9 @@ const VOLUME_SCROLL_PERCENT: i32 = 5;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Target {
     Menu,
+    /// None means a place between the parts of the Start menu.
+    Start(Option<StartPart>),
+    Flyout(FlyoutPart),
     Notification(u32, NotificationPart),
     Dialog(usize),
     Taskbar(TaskbarPart),
@@ -80,6 +86,12 @@ impl Rwm {
             } else {
                 Target::Nothing
             };
+        }
+        if let Some(start) = self.shell.start.as_ref().filter(|start| start.contains(position)) {
+            return Target::Start(start.part_at(position));
+        }
+        if let Some(flyout) = self.shell.flyout.as_ref().filter(|flyout| flyout.contains(position)) {
+            return Target::Flyout(flyout.part_at(position));
         }
         for shown in &self.shell.notifications {
             if let Some(part) = shown.content.part_at(position) {
@@ -146,7 +158,7 @@ impl Rwm {
             let is_maximized = managed.placement == Placement::Maximized;
             let can_drag_borders = managed.can_resize() && managed.placement == Placement::Normal;
             let content = self.content_rect(managed.id)?;
-            if let Some(part) = part_at(content, is_maximized, can_drag_borders, position) {
+            if let Some(part) = part_at(content, self.theme(), is_maximized, can_drag_borders, position) {
                 return Some(Target::Frame(managed.id, part));
             }
         }
@@ -173,6 +185,11 @@ impl Rwm {
         if self.input.drag.is_some() {
             self.send_pointer_motion(None, position, time);
             self.continue_drag(position);
+            self.queue_redraw_all();
+            return;
+        }
+        if self.slider_moved(position) {
+            self.send_pointer_motion(None, position, time);
             self.queue_redraw_all();
             return;
         }
@@ -207,6 +224,7 @@ impl Rwm {
             open.menu.pointer_moved(&painter, position);
             self.shell.needs_update = true;
         }
+        self.update_popup_hover(&target);
         match self.input.pressed.clone() {
             Some(Target::Dialog(_)) => {
                 if let Some(dialog) = self.shell.dialogs.last_mut() {
@@ -231,9 +249,34 @@ impl Rwm {
         if self.input.hovered_part != part {
             self.hide_hover();
             self.input.hovered_part = part;
-            if part.is_some() {
+            self.shell.needs_update = true;
+            if part.is_some() && !self.shell.has_popup() {
                 self.start_hover_timer();
             }
+        }
+    }
+
+    /// Highlights what is under the pointer in the Start menu, the tray panel and title bars.
+    fn update_popup_hover(&mut self, target: &Target) {
+        let frame = match target {
+            Target::Frame(id, part) if part.is_button() => Some((*id, *part)),
+            _ => None,
+        };
+        if std::mem::replace(&mut self.shell.hovered_frame, frame) != frame {
+            self.shell.needs_update = true;
+        }
+        if let (Some(start), Target::Start(part)) = (&mut self.shell.start, target)
+            && part.is_some()
+            && start.hovered() != *part
+        {
+            start.hover(*part);
+            self.shell.needs_update = true;
+        }
+        if let (Some(flyout), Target::Flyout(part)) = (&mut self.shell.flyout, target)
+            && flyout.hovered() != Some(*part)
+        {
+            flyout.hover(Some(*part));
+            self.shell.needs_update = true;
         }
     }
 
@@ -262,24 +305,48 @@ impl Rwm {
 
     fn tooltip_text(&self, part: TaskbarPart) -> Option<String> {
         match part {
-            TaskbarPart::Start => Some("Click here to begin".to_owned()),
+            TaskbarPart::Start => Some("Start".to_owned()),
             TaskbarPart::Task(id) => self.windows.get(id).map(|managed| managed.title.clone()),
             TaskbarPart::Tray(index) => self.services.tray.get(index).map(|item| item.title.clone()),
-            TaskbarPart::Status("battery") => self.services.battery.map(|battery| battery.description()),
-            TaskbarPart::Status("volume") => self.services.audio.map(|audio| format!("Volume: {}%", audio.percent)),
-            TaskbarPart::Status("volume-muted") => Some("Muted".to_owned()),
-            TaskbarPart::Status(_) => Some(self.services.network.description()),
+            TaskbarPart::Pin(index) => self.taskbar_pins().get(index).map(|pin| pin.name.clone()),
+            TaskbarPart::Status(name) => self.status_text(name),
             TaskbarPart::Clock => Some(clock::date_label()),
             TaskbarPart::ShowDesktop | TaskbarPart::Empty => None,
         }
     }
 
-    /// Shows text above a part of the taskbar.
+    fn status_text(&self, name: &str) -> Option<String> {
+        let text = match status_page(name)? {
+            Page::Sound => match self.services.sound.speakers? {
+                level if level.is_muted => "Muted".to_owned(),
+                level => format!("Volume: {}%", level.percent),
+            },
+            Page::Power if name == "awake" => "Sleep and screen locking are blocked".to_owned(),
+            Page::Power => self.services.battery?.description(),
+            Page::Network => self.services.network.description(),
+            Page::Bluetooth => {
+                let devices = self.services.bluetooth.devices.iter().filter(|device| device.is_connected);
+                let names: Vec<&str> = devices.map(|device| device.name.as_str()).collect();
+                if names.is_empty() {
+                    "Bluetooth".to_owned()
+                } else {
+                    names.join("\n")
+                }
+            }
+            Page::Clipboard => "Clipboard".to_owned(),
+            Page::Notifications => "Notifications".to_owned(),
+            Page::Display => "Display".to_owned(),
+        };
+        Some(text)
+    }
+
+    /// Shows text next to a part of the taskbar.
     pub fn show_tooltip(&mut self, text: String, part: TaskbarPart) {
         let Some(output) = self.active_output().filter(|_| !text.is_empty()) else {
             return;
         };
-        let (Some(screen), Some(taskbar)) = (self.space.output_geometry(&output), self.shell.taskbars.get(&output.name())) else {
+        let area = self.work_area(&output);
+        let Some(taskbar) = self.shell.taskbars.get(&output.name()) else {
             return;
         };
         let Some(rect) = taskbar.part_rect(part) else {
@@ -289,19 +356,9 @@ impl Rwm {
         let painter = self.shell.painter.clone();
         self.shell
             .tooltip
-            .show(&painter, text, anchor, screen, output.current_scale().fractional_scale());
+            .show(&painter, text, anchor, area, output.current_scale().fractional_scale());
         self.shell.needs_update = true;
         self.queue_redraw_all();
-    }
-
-    pub fn hide_tooltip_after(&mut self, delay: Duration) {
-        self.stop_hover_timer();
-        let timer = self.handle.insert_source(Timer::from_duration(delay), |_, (), state| {
-            state.input.hover_timer = None;
-            state.hide_hover();
-            TimeoutAction::Drop
-        });
-        self.input.hover_timer = timer.ok();
     }
 
     fn stop_hover_timer(&mut self) {
@@ -324,19 +381,12 @@ impl Rwm {
         let target = self.target_at(position);
         let is_double = self.is_double_click(button, position, &target);
         self.hide_hover();
-        if self.shell.menu.is_some() && target != Target::Menu {
-            self.shell.close_menu();
-            let is_start = self.target_at(position) == Target::Taskbar(TaskbarPart::Start);
-            // A press on Start only closes its menu, and any other press reaches what is under it.
-            if !is_start {
-                return self.pointer_pressed(button, position);
-            }
-            self.input.pressed = Some(Target::Nothing);
-            return true;
+        if self.shell.has_popup() && !matches!(target, Target::Menu | Target::Start(_) | Target::Flyout(_)) {
+            return self.pressed_outside_popup(button, position);
         }
         if !matches!(
             target,
-            Target::Dialog(_) | Target::Menu | Target::Notification(..) | Target::Taskbar(_)
+            Target::Dialog(_) | Target::Menu | Target::Start(_) | Target::Flyout(_) | Target::Notification(..) | Target::Taskbar(_)
         ) && self.shell.has_active_dialog()
         {
             self.shell.is_dialog_active = false;
@@ -348,10 +398,34 @@ impl Rwm {
             Target::Taskbar(part) => self.taskbar_pressed(*part, button),
             Target::Frame(id, part) => self.frame_pressed(*id, *part, button, position, is_double),
             Target::Desktop => self.desktop_pressed(button, position, is_double),
-            Target::Menu | Target::Notification(..) | Target::Nothing => {}
+            Target::Flyout(part) if button == MouseButton::Left => self.flyout_pressed(*part, position),
+            Target::Menu | Target::Start(_) | Target::Flyout(_) | Target::Notification(..) | Target::Nothing => {}
         }
         self.input.pressed = Some(target);
         true
+    }
+
+    /// Closes the open menu. The press reaches what is under it, except on the button that opened the menu.
+    fn pressed_outside_popup(&mut self, button: MouseButton, position: Point<f64, Logical>) -> bool {
+        let had_start = self.start_is_open();
+        let page = self.shell.flyout.as_ref().map(Flyout::page);
+        let had_menu = self.shell.menu.is_some();
+        self.shell.close_menu();
+        if had_menu && matches!(self.target_at(position), Target::Start(_) | Target::Flyout(_)) {
+            return self.pointer_pressed(button, position);
+        }
+        self.close_popups();
+        let is_opener = match self.target_at(position) {
+            Target::Taskbar(TaskbarPart::Start) => had_start,
+            Target::Taskbar(TaskbarPart::Status(name)) => page.is_some() && status_page(name) == page,
+            Target::Taskbar(TaskbarPart::Clock) => page == Some(Page::Notifications),
+            _ => false,
+        };
+        if is_opener {
+            self.input.pressed = Some(Target::Nothing);
+            return true;
+        }
+        self.pointer_pressed(button, position)
     }
 
     fn is_double_click(&mut self, button: MouseButton, position: Point<f64, Logical>, target: &Target) -> bool {
@@ -458,12 +532,12 @@ impl Rwm {
 
     fn desktop_pressed(&mut self, button: MouseButton, position: Point<f64, Logical>, is_double: bool) {
         self.focus_window(None);
-        let action = self.shell.desktop.select_at(position);
+        let icon = self.shell.desktop.select_at(position);
         self.shell.needs_update = true;
-        match (action, button) {
-            (Some(action), MouseButton::Left) if is_double => self.perform(action),
+        match (icon, button) {
+            (Some(icon), MouseButton::Left) if is_double => self.perform(icon.action),
             (None, MouseButton::Right) => self.open_desktop_menu(position.to_i32_round()),
-            (Some(action), MouseButton::Right) => self.open_icon_menu(action, position.to_i32_round()),
+            (Some(icon), MouseButton::Right) => self.open_icon_menu(&icon, position.to_i32_round()),
             _ => {}
         }
     }
@@ -478,6 +552,7 @@ impl Rwm {
             self.refresh_pointer_focus();
             return true;
         }
+        self.slider_released();
         let target = self.target_at(position);
         self.shell.pressed_task = None;
         self.shell.pressed_frame = None;
@@ -491,6 +566,8 @@ impl Rwm {
                     self.handle_dialog_event(event);
                 }
             }
+            Target::Start(Some(part)) if target == Target::Start(Some(part)) => self.start_clicked(part, button, position),
+            Target::Flyout(part) if target == Target::Flyout(part) && button == MouseButton::Left => self.flyout_clicked(part),
             Target::Notification(id, part) if target == Target::Notification(id, part) => self.notification_clicked(id, part),
             Target::Taskbar(part) if target == Target::Taskbar(part) => self.taskbar_clicked(part, button, position),
             Target::Frame(id, part) if target == Target::Frame(id, part) && button == MouseButton::Left => match part {
@@ -514,7 +591,22 @@ impl Rwm {
             (TaskbarPart::Task(id), MouseButton::Left) => self.toggle_task(id),
             (TaskbarPart::Task(id), MouseButton::Middle) => self.close_window(id),
             (TaskbarPart::Task(id), MouseButton::Right) => self.open_task_menu(id, place),
-            (TaskbarPart::Status(name), MouseButton::Left | MouseButton::Right) => self.open_status_menu(name),
+            (TaskbarPart::Pin(index), MouseButton::Left | MouseButton::Right) => {
+                let Some(pin) = self.taskbar_pins().into_iter().nth(index) else {
+                    return;
+                };
+                if button == MouseButton::Left {
+                    self.launch_app(&pin.id);
+                } else {
+                    self.open_app_menu(&pin.id, Anchor::Above(place));
+                }
+            }
+            (TaskbarPart::Status(name), MouseButton::Left | MouseButton::Right) => {
+                if let Some(page) = status_page(name) {
+                    self.toggle_page(page);
+                }
+            }
+            (TaskbarPart::Start, MouseButton::Right) => self.open_start_button_menu(place),
             (TaskbarPart::Status("volume" | "volume-muted"), MouseButton::Middle) => self.perform(Action::ToggleMute),
             (TaskbarPart::Tray(index), _) => {
                 let click = match button {
@@ -524,9 +616,9 @@ impl Rwm {
                 };
                 self.services.click_tray(index, click, position.to_i32_round());
             }
-            (TaskbarPart::Clock, MouseButton::Left) => self.show_tooltip(clock::date_label(), part),
+            (TaskbarPart::Clock, MouseButton::Left) => self.toggle_page(Page::Notifications),
             (TaskbarPart::ShowDesktop, MouseButton::Left) => self.toggle_show_desktop(),
-            (TaskbarPart::Clock | TaskbarPart::Empty | TaskbarPart::Start, MouseButton::Right) => self.open_taskbar_menu(place),
+            (TaskbarPart::Clock | TaskbarPart::Empty, MouseButton::Right) => self.open_taskbar_menu(place),
             _ => {}
         }
     }
@@ -553,13 +645,37 @@ impl Rwm {
                 }
                 true
             }
+            Target::Start(_) => {
+                if let Some(start) = &mut self.shell.start {
+                    start.scroll(rows);
+                    self.shell.needs_update = true;
+                }
+                true
+            }
+            Target::Flyout(part) => {
+                self.flyout_scrolled(part, rows);
+                true
+            }
             Target::Taskbar(TaskbarPart::Status("volume" | "volume-muted")) if rows != 0 => {
-                self.services.change_volume(-rows.signum() * VOLUME_SCROLL_PERCENT);
+                self.perform(Action::ChangeVolume(-rows.signum() * VOLUME_SCROLL_PERCENT));
                 true
             }
             _ => true,
         }
     }
+}
+
+/// Returns the page a tray icon opens.
+fn status_page(name: &str) -> Option<Page> {
+    Some(match name {
+        "volume" | "volume-muted" => Page::Sound,
+        "network" | "network-off" | "wifi" => Page::Network,
+        "battery" | "battery-charging" | "awake" => Page::Power,
+        "bluetooth" => Page::Bluetooth,
+        "clipboard" => Page::Clipboard,
+        "bell" => Page::Notifications,
+        _ => return None,
+    })
 }
 
 fn cursor_for(part: FramePart) -> CursorIcon {

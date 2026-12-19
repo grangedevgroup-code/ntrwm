@@ -7,10 +7,9 @@ use tracing::{debug, error, info, warn};
 use crate::{
     action::{Action, PowerCommand},
     config::{Config, home_folder},
-    services::ServiceEvent,
+    services::{ServiceEvent, SoundSide, bluetooth},
     state::{Rwm, xkb_config},
-    ui::overlays::Notification,
-    ui::theme::ThemeKind,
+    ui::{level::Level, overlays::Notification, taskbar::TaskbarSide, theme::Theme},
 };
 
 /// Notifications of the desktop itself use this number so a new one replaces the last.
@@ -21,7 +20,6 @@ impl Rwm {
     pub fn perform(&mut self, action: Action) {
         debug!(?action, "Performing an action");
         match action {
-            Action::Nothing => {}
             Action::LaunchApp(id) => self.launch_app(&id),
             Action::RunCommand(command) => self.run_command(&command),
             Action::OpenPath(path) => self.open_path(&path),
@@ -56,11 +54,67 @@ impl Rwm {
                 theme: theme.name().to_owned(),
                 ..self.config.clone()
             }),
-            Action::ChangeVolume(percent) => self.services.change_volume(percent),
-            Action::SetVolume(percent) => self.services.set_volume(percent),
-            Action::ToggleMute => self.services.toggle_mute(),
-            Action::ToggleMicrophone => self.services.toggle_microphone(),
+            Action::SetLook(look) => self.apply_config(Config {
+                look: look.name().to_owned(),
+                ..self.config.clone()
+            }),
+            Action::SetTaskbarSide(side) => self.apply_config(Config {
+                taskbar_side: side.name().to_owned(),
+                ..self.config.clone()
+            }),
+            Action::File(command, path) => self.run_file_command(command, path),
+            Action::New(new) => self.create_item(new),
+            Action::PasteFiles => self.paste_files(),
+            Action::EmptyTrash => self.ask_empty_trash(),
+            Action::OpenTerminalIn(folder) => self.open_terminal_in(Some(&folder)),
+            Action::OpenWith { app, path } => self.open_with(&app, &path),
+            Action::SortDesktop(order) => self.sort_desktop(order),
+            Action::SetIconSize(icon_px) => self.set_icon_size(icon_px),
+            Action::ToggleDesktopIcons => self.toggle_desktop_icons(),
+            Action::SetPinned { place, app, is_pinned } => self.set_pinned(place, app, is_pinned),
+            action => self.perform_setting(action),
+        }
+    }
+
+    /// Runs the actions that change sound, power, connections and other parts of the system.
+    fn perform_setting(&mut self, action: Action) {
+        match action {
+            Action::OpenPage(page) => self.open_page(page),
+            Action::ChangeVolume(percent) => self.services.change_volume(SoundSide::Speakers, percent),
+            Action::SetVolume(percent) => self.services.set_volume(SoundSide::Speakers, percent),
+            Action::ToggleMute => self.services.toggle_mute(SoundSide::Speakers),
+            Action::ChangeMicrophone(percent) => self.services.change_volume(SoundSide::Microphone, percent),
+            Action::SetMicrophone(percent) => self.services.set_volume(SoundSide::Microphone, percent),
+            Action::ToggleMicrophone => self.services.toggle_mute(SoundSide::Microphone),
+            Action::SetSoundDevice(side, name) => self.services.set_sound_device(side, name),
             Action::ChangeBrightness(percent) => self.services.change_brightness(percent),
+            Action::SetBrightness(percent) => self.services.set_brightness(percent),
+            Action::SetBluetooth(is_on) => self
+                .services
+                .run_bluetooth(move |system, events| bluetooth::set_powered(system, events, is_on)),
+            Action::SearchBluetooth(is_on) => self
+                .services
+                .run_bluetooth(move |system, events| bluetooth::set_searching(system, events, is_on)),
+            Action::ConnectBluetooth(path) => self
+                .services
+                .run_bluetooth(move |system, events| bluetooth::connect(system, events, &path)),
+            Action::DisconnectBluetooth(path) => self
+                .services
+                .run_bluetooth(move |system, events| bluetooth::disconnect(system, events, &path)),
+            Action::ForgetBluetooth(path) => self
+                .services
+                .run_bluetooth(move |system, events| bluetooth::forget(system, events, &path)),
+            Action::SetPowerMode(mode) => self.services.set_power_mode(mode),
+            Action::KeepAwake(is_on) => self.keep_awake(is_on),
+            Action::SetQuiet(is_quiet) => self.shell.is_quiet = is_quiet,
+            Action::ClearNotifications => self.shell.notification_history.clear(),
+            Action::CopyText(text) => self.copy_text(text),
+            Action::ClearClipboard => self.clear_clipboard(),
+            Action::SetScale { screen, percent } => {
+                let mut config = self.config.clone();
+                config.displays.entry(screen).or_default().scale = Some(f64::from(percent) / 100.0);
+                self.apply_config(config);
+            }
             Action::Media(command) => self.services.control_media(command),
             Action::Screenshot => self.take_screenshot(),
             Action::ConnectWifi {
@@ -73,16 +127,18 @@ impl Rwm {
             Action::TrayMenuItem { service, menu, id } => self.services.click_tray_menu(service, menu, id),
             Action::ChooseOption { control, option } => self.choose_dialog_option(control, option),
             Action::RefreshDesktop => {
-                self.shell.desktop.reload();
+                self.shell.painter.icons.forget();
                 self.shell.apps.refresh();
-                self.shell.needs_update = true;
+                self.reload_desktop();
             }
             Action::SwitchTerminal(number) => self.backend.switch_terminal(number),
             Action::NextKeyboardLayout => {
                 let keyboard = self.keyboard.clone();
                 keyboard.with_xkb_state(self, |mut context| context.cycle_next_layout());
             }
+            action => debug!(?action, "Nothing to do"),
         }
+        self.shell.needs_update = true;
     }
 
     fn run_power_command(&mut self, command: PowerCommand) {
@@ -110,8 +166,13 @@ impl Rwm {
             error!(%error, "Could not save the settings");
             self.show_message("error", "Settings", &format!("The settings could not be saved.\n{error}"));
         }
-        if old.theme != self.config.theme {
-            self.set_theme(self.config.theme_kind());
+        let theme = self.config.chosen_theme();
+        let side = self.config.chosen_taskbar_side();
+        if theme != self.theme() || side != self.shell.painter.taskbar_side {
+            self.set_appearance(theme, side);
+        }
+        if old.desktop != self.config.desktop {
+            self.reload_desktop();
         }
         if old.keyboard != self.config.keyboard {
             self.apply_keyboard_settings();
@@ -136,9 +197,17 @@ impl Rwm {
         self.shell.needs_update = true;
     }
 
-    fn set_theme(&mut self, theme: ThemeKind) {
+    /// Changes the look or the side of the taskbar, and fits every window to it.
+    fn set_appearance(&mut self, theme: Theme, side: TaskbarSide) {
+        self.close_popups();
+        let had_other_colors = self.theme().kind != theme.kind;
         self.shell.painter.theme = theme;
-        self.apply_theme_to_programs();
+        self.shell.painter.taskbar_side = side;
+        self.shell.painter.icons.set_theme(theme.kind);
+        if had_other_colors {
+            self.apply_theme_to_programs();
+        }
+        self.outputs_changed();
         self.queue_redraw_all();
     }
 
@@ -173,12 +242,27 @@ impl Rwm {
 
     pub fn handle_service_event(&mut self, event: ServiceEvent) {
         match event {
-            ServiceEvent::Audio { audio, show_level } => {
-                self.services.audio = audio;
-                if show_level && let Some(audio) = audio {
-                    self.show_volume_level(audio);
+            ServiceEvent::Sound(sound) => self.services.sound = sound,
+            ServiceEvent::SoundLevel { side, level } => {
+                let sound = &mut self.services.sound;
+                match side {
+                    SoundSide::Speakers => sound.speakers = level,
+                    SoundSide::Microphone => sound.microphone = level,
+                }
+                if let Some(level) = level {
+                    self.show_sound_level(side, level);
                 }
             }
+            ServiceEvent::Brightness(percent) => {
+                self.services.brightness_percent = Some(percent);
+                self.show_level(Level {
+                    icon: "brightness",
+                    percent,
+                    is_off: false,
+                });
+            }
+            ServiceEvent::Bluetooth(bluetooth) => self.services.bluetooth = bluetooth,
+            ServiceEvent::PowerMode(mode) => self.services.power_mode = mode,
             ServiceEvent::Network(network) => self.services.network = network,
             ServiceEvent::Tray(items) => self.services.tray = items,
             ServiceEvent::TrayMenu { service, menu, items } => self.open_tray_menu(&service, &menu, items),

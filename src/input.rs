@@ -1,11 +1,6 @@
 //! Keyboard, mouse, touch and tablet input.
 
-use std::{
-    collections::HashSet,
-    fs::File,
-    io::{ErrorKind, Read},
-    time::Duration,
-};
+use std::{collections::HashSet, time::Duration};
 
 use smithay::{
     backend::input::{
@@ -23,8 +18,7 @@ use smithay::{
     },
     reexports::{
         calloop::{
-            Interest, Mode, PostAction, RegistrationToken,
-            generic::Generic,
+            RegistrationToken,
             timer::{TimeoutAction, Timer},
         },
         wayland_server::protocol::wl_surface::WlSurface,
@@ -34,20 +28,21 @@ use smithay::{
         keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat,
         pointer_constraints::{PointerConstraint, with_pointer_constraint},
         seat::WaylandFocus,
-        selection::data_device::request_data_device_client_selection,
         virtual_keyboard::{VirtualKeyboardBackend, VirtualKeyboardHandler, VirtualKeyboardSpecialEvent},
     },
 };
-use tracing::{debug, warn};
+use tracing::warn;
 
 use crate::{
-    action::{Action, Direction, PowerCommand, WindowCommand},
+    action::{Action, Direction, FileCommand, Page, PowerCommand, WindowCommand},
     shell::{
         drag::Drag,
+        flyout::HeldSlider,
         pointer::{LastClick, Target},
     },
     state::{Rwm, xkb_config},
     ui::{
+        desktop::{IconKind, IconTarget},
         overlays::{Switcher, SwitcherEntry},
         taskbar::TaskbarPart,
     },
@@ -60,9 +55,11 @@ const BUTTON_MIDDLE: u32 = 0x112;
 /// One wheel notch in high resolution scroll units.
 const WHEEL_NOTCH: f64 = 120.0;
 const PIXELS_PER_NOTCH: f64 = 15.0;
+/// Time a finger rests until it acts like the right mouse button.
+const LONG_PRESS_TIME: Duration = Duration::from_millis(600);
+const LONG_PRESS_DISTANCE_PX: f64 = 12.0;
 const VOLUME_STEP_PERCENT: i32 = 5;
 const BRIGHTNESS_STEP_PERCENT: i32 = 5;
-const MAX_PASTE_BYTES: usize = 64 * 1024;
 const MILLISECONDS_PER_SECOND: u64 = 1000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,6 +88,8 @@ pub struct InputState {
     pub pressed: Option<Target>,
     pub last_click: Option<LastClick>,
     pub hovered_part: Option<TaskbarPart>,
+    /// The level slider the pointer holds.
+    pub slider: Option<HeldSlider>,
     pub hover_timer: Option<RegistrationToken>,
     /// Where a program that locked the pointer wants it afterwards.
     pub cursor_hint: Option<(WlSurface, Point<f64, Logical>)>,
@@ -103,6 +102,7 @@ pub struct InputState {
     has_virtual_keymap: bool,
     /// A finger that acts as the mouse because it touched the desktop.
     shell_touch: Option<TouchSlot>,
+    long_press: Option<RegistrationToken>,
     /// Wheel movement that did not add up to a row yet.
     scroll_rest: f64,
 }
@@ -128,7 +128,9 @@ impl KeyUse {
     fn repeats(&self) -> bool {
         matches!(
             self,
-            KeyUse::Shell { .. } | KeyUse::Switch { .. } | KeyUse::Shortcut(Action::ChangeVolume(_) | Action::ChangeBrightness(_))
+            KeyUse::Shell { .. }
+                | KeyUse::Switch { .. }
+                | KeyUse::Shortcut(Action::ChangeVolume(_) | Action::ChangeMicrophone(_) | Action::ChangeBrightness(_))
         )
     }
 }
@@ -425,6 +427,7 @@ impl Rwm {
                 self.input.shell_touch = Some(event.slot());
                 self.pointer_moved(location, event.time());
                 self.button_changed(BUTTON_LEFT, ButtonState::Pressed, event.time());
+                self.start_long_press(event.slot(), location);
             }
             return;
         };
@@ -438,6 +441,40 @@ impl Rwm {
             time: event.time(),
         };
         touch.down(self, Some((surface, position)), &down);
+    }
+
+    /// Opens the right-click menu when a finger rests on the desktop.
+    fn start_long_press(&mut self, slot: TouchSlot, start: Point<f64, Logical>) {
+        self.stop_long_press();
+        let timer = self
+            .handle
+            .insert_source(Timer::from_duration(LONG_PRESS_TIME), move |_, (), state| {
+                state.input.long_press = None;
+                let moved = state.pointer.current_location() - start;
+                if state.input.shell_touch == Some(slot) && moved.x.hypot(moved.y) < LONG_PRESS_DISTANCE_PX {
+                    state.finger_rested();
+                }
+                TimeoutAction::Drop
+            });
+        self.input.long_press = timer.inspect_err(|error| warn!(%error, "A long press will not open a menu")).ok();
+    }
+
+    fn stop_long_press(&mut self) {
+        if let Some(timer) = self.input.long_press.take() {
+            self.handle.remove(timer);
+        }
+    }
+
+    fn finger_rested(&mut self) {
+        if self.shell.menu.is_some() || self.input.slider.is_some() || matches!(self.input.pressed, Some(Target::Dialog(_))) {
+            return;
+        }
+        self.cancel_drag();
+        // The first press must not also open or close what is under the finger.
+        self.input.pressed = Some(Target::Nothing);
+        self.button_changed(BUTTON_LEFT, ButtonState::Released, InputTime::now());
+        self.button_changed(BUTTON_RIGHT, ButtonState::Pressed, InputTime::now());
+        self.button_changed(BUTTON_RIGHT, ButtonState::Released, InputTime::now());
     }
 
     fn touch_moved<B: InputBackend>(&mut self, event: &B::TouchMotionEvent) {
@@ -468,6 +505,7 @@ impl Rwm {
     fn touch_ended(&mut self, slot: TouchSlot, time: InputTime) {
         if self.input.shell_touch == Some(slot) {
             self.input.shell_touch = None;
+            self.stop_long_press();
             self.button_changed(BUTTON_LEFT, ButtonState::Released, time);
         } else if let Some(touch) = self.seat.get_touch() {
             touch.up(
@@ -533,7 +571,7 @@ impl Rwm {
         if let Some(terminal) = terminal_number(keysym) {
             return Some(KeyUse::Shortcut(Action::SwitchTerminal(terminal)));
         }
-        if let Some(action) = hardware_key(keysym) {
+        if let Some(action) = hardware_key(keysym, modifiers.shift) {
             return Some(KeyUse::Shortcut(action));
         }
         if self.lock.is_locked() {
@@ -542,7 +580,7 @@ impl Rwm {
         if keysym == Keysym::Print {
             return Some(KeyUse::Shortcut(Action::Screenshot));
         }
-        if self.shell.menu.is_some() || (self.shell.has_active_dialog() && !is_window_shortcut(modifiers, latin)) {
+        if self.shell.has_popup() || (self.shell.has_active_dialog() && !is_window_shortcut(modifiers, latin)) {
             let is_modifier = keysym.is_modifier_key();
             return (!is_modifier).then_some(KeyUse::Shell {
                 key: keysym,
@@ -558,7 +596,10 @@ impl Rwm {
         if self.shell.switcher.is_some() && keysym == Keysym::Escape {
             return Some(KeyUse::Ignore);
         }
-        shortcut(modifiers, latin).map(KeyUse::Shortcut)
+        let has_window = self.keyboard.current_focus().is_some();
+        let desktop_icon = self.shell.desktop.selected().filter(|_| !has_window);
+        let action = shortcut(modifiers, latin).or_else(|| desktop_shortcut(modifiers, latin, desktop_icon).filter(|_| !has_window));
+        action.map(KeyUse::Shortcut)
     }
 
     fn key_released(&mut self, code: Keycode, modifiers: &ModifiersState, key: &KeysymHandle<'_>) -> FilterResult<KeyUse> {
@@ -593,6 +634,8 @@ impl Rwm {
                 }
             }
             KeyUse::Shell { key, .. } if self.shell.menu.is_some() => self.menu_key_pressed(key),
+            KeyUse::Shell { key, .. } if self.shell.start.is_some() => self.start_key_pressed(key),
+            KeyUse::Shell { key, .. } if self.shell.flyout.is_some() => self.flyout_key_pressed(key),
             KeyUse::Shell { key, has_control } => self.dialog_key_pressed(key, has_control),
         }
     }
@@ -639,45 +682,6 @@ impl Rwm {
             self.handle.remove(timer);
         }
     }
-
-    /// Reads the clipboard into the text box in use.
-    pub fn paste_into_dialog(&mut self) {
-        let Ok((reader, writer)) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC | rustix::pipe::PipeFlags::NONBLOCK) else {
-            return;
-        };
-        if let Err(error) = request_data_device_client_selection(&self.seat, "text/plain;charset=utf-8".to_owned(), writer) {
-            debug!(%error, "There is no text to paste");
-            return;
-        }
-        let mut collected = Vec::new();
-        let source = Generic::new(File::from(reader), Interest::READ, Mode::Level);
-        let is_reading = self.handle.insert_source(source, move |_, file, state| {
-            let mut part = [0; 4096];
-            // The file stays open until this source is removed.
-            match unsafe { file.get_mut() }.read(&mut part) {
-                Ok(0) => {
-                    state.insert_pasted_text(&String::from_utf8_lossy(&collected));
-                    Ok(PostAction::Remove)
-                }
-                Ok(count) if collected.len() + count <= MAX_PASTE_BYTES => {
-                    collected.extend_from_slice(&part[..count]);
-                    Ok(PostAction::Continue)
-                }
-                Err(error) if error.kind() == ErrorKind::WouldBlock => Ok(PostAction::Continue),
-                Ok(_) | Err(_) => Ok(PostAction::Remove),
-            }
-        });
-        if let Err(error) = is_reading {
-            warn!(%error, "Could not paste");
-        }
-    }
-
-    fn insert_pasted_text(&mut self, text: &str) {
-        if let Some(dialog) = self.shell.dialogs.last_mut() {
-            dialog.insert_text(text);
-            self.shell.needs_update = true;
-        }
-    }
 }
 
 /// Returns the number of the terminal that Ctrl+Alt and a function key switch to.
@@ -688,8 +692,10 @@ fn terminal_number(keysym: Keysym) -> Option<i32> {
 }
 
 /// Returns what the special keys of keyboards and laptops do. They also work while the screen is locked.
-fn hardware_key(keysym: Keysym) -> Option<Action> {
+fn hardware_key(keysym: Keysym, has_shift: bool) -> Option<Action> {
     let action = match keysym {
+        Keysym::XF86_AudioRaiseVolume if has_shift => Action::ChangeMicrophone(VOLUME_STEP_PERCENT),
+        Keysym::XF86_AudioLowerVolume if has_shift => Action::ChangeMicrophone(-VOLUME_STEP_PERCENT),
         Keysym::XF86_AudioRaiseVolume => Action::ChangeVolume(VOLUME_STEP_PERCENT),
         Keysym::XF86_AudioLowerVolume => Action::ChangeVolume(-VOLUME_STEP_PERCENT),
         Keysym::XF86_AudioMute => Action::ToggleMute,
@@ -726,6 +732,25 @@ fn shortcut(modifiers: &ModifiersState, key: Keysym) -> Option<Action> {
     Some(action)
 }
 
+/// Returns what a key does while the desktop itself is in use.
+fn desktop_shortcut(modifiers: &ModifiersState, key: Keysym, icon: Option<&IconTarget>) -> Option<Action> {
+    let file = match icon.map(|icon| &icon.kind) {
+        Some(IconKind::File(path)) => Some(path.clone()),
+        _ => None,
+    };
+    let command = match (modifiers.ctrl, key) {
+        (true, Keysym::v) => return Some(Action::PasteFiles),
+        (false, Keysym::F5) => return Some(Action::RefreshDesktop),
+        (false, Keysym::Return | Keysym::KP_Enter) => return icon.map(|icon| icon.action.clone()),
+        (true, Keysym::c) => FileCommand::Copy,
+        (true, Keysym::x) => FileCommand::Cut,
+        (false, Keysym::Delete) => FileCommand::Delete,
+        (false, Keysym::F2) => FileCommand::Rename,
+        _ => return None,
+    };
+    Some(Action::File(command, file?))
+}
+
 fn super_shortcut(key: Keysym) -> Option<Action> {
     let digit = key.raw().checked_sub(Keysym::_1.raw()).filter(|digit| *digit < 9);
     if let Some(digit) = digit {
@@ -737,6 +762,10 @@ fn super_shortcut(key: Keysym) -> Option<Action> {
         Keysym::r => Action::ShowRunDialog,
         Keysym::l => Action::Power(PowerCommand::Lock),
         Keysym::i => Action::ShowSettings,
+        Keysym::a => Action::OpenPage(Page::Sound),
+        Keysym::n => Action::OpenPage(Page::Notifications),
+        Keysym::v => Action::OpenPage(Page::Clipboard),
+        Keysym::p => Action::OpenPage(Page::Display),
         Keysym::b => Action::OpenWeb,
         Keysym::t | Keysym::Return => Action::OpenTerminal,
         Keysym::q => Action::FocusedWindow(WindowCommand::Close),

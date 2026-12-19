@@ -2,9 +2,11 @@
 
 pub mod audio;
 pub mod battery;
+pub mod bluetooth;
 pub mod network;
 mod notifications;
 mod power;
+pub mod power_mode;
 mod tray;
 mod wallpaper;
 
@@ -16,14 +18,19 @@ use std::{
     time::Duration,
 };
 
+pub use audio::{Audio, Sound, SoundDevice, SoundSide};
 use smithay::{
     reexports::calloop::channel::{Channel, Sender, channel},
     utils::{Logical, Point},
 };
 use tracing::{debug, warn};
 pub use tray::{TrayClick, TrayItem, TrayMenuItem};
+use zbus::blocking::Connection;
 
-use self::{audio::Audio, battery::Battery, network::Network, notifications::NotificationBus, power::PowerBus, tray::TrayCommand};
+use self::{
+    battery::Battery, bluetooth::Bluetooth, network::Network, notifications::NotificationBus, power::PowerBus, power_mode::PowerMode,
+    tray::TrayCommand,
+};
 use crate::ui::overlays::Notification;
 
 /// Time a program has to report or change a setting.
@@ -35,10 +42,15 @@ const TIMED_OUT: i32 = 124;
 
 /// Something a service wants the desktop to know.
 pub enum ServiceEvent {
-    Audio {
-        audio: Option<Audio>,
-        show_level: bool,
+    Sound(Sound),
+    /// A level the user just changed.
+    SoundLevel {
+        side: SoundSide,
+        level: Option<Audio>,
     },
+    Brightness(i32),
+    Bluetooth(Bluetooth),
+    PowerMode(Option<PowerMode>),
     Network(Network),
     Tray(Vec<TrayItem>),
     TrayMenu {
@@ -76,7 +88,12 @@ pub enum CloseReason {
 type Task = Box<dyn FnOnce(&Sender<ServiceEvent>) + Send>;
 
 pub struct Services {
-    pub audio: Option<Audio>,
+    pub sound: Sound,
+    pub bluetooth: Bluetooth,
+    pub power_mode: Option<PowerMode>,
+    /// Brightness of the built-in screen. None when it cannot be changed.
+    pub brightness_percent: Option<i32>,
+    system: Option<Connection>,
     pub network: Network,
     pub battery: Option<Battery>,
     pub tray: Vec<TrayItem>,
@@ -91,21 +108,19 @@ impl Services {
     /// Starts the threads behind the services. They sleep until something happens.
     pub fn start() -> (Self, Channel<ServiceEvent>) {
         let (events, receiver) = channel();
-        let (tasks, waiting_tasks) = mpsc::channel::<Task>();
-        let task_events = events.clone();
-        spawn("tasks", move || {
-            for task in waiting_tasks {
-                task(&task_events);
-            }
-        });
-        let session = zbus::blocking::Connection::session()
+        let tasks = start_worker("tasks", &events);
+        let session = Connection::session()
             .inspect_err(|error| warn!(%error, "There is no session bus"))
             .ok();
-        let system = zbus::blocking::Connection::system()
+        let system = Connection::system()
             .inspect_err(|error| warn!(%error, "There is no system bus"))
             .ok();
         let services = Self {
-            audio: None,
+            sound: Sound::default(),
+            bluetooth: Bluetooth::default(),
+            power_mode: None,
+            brightness_percent: power::brightness_percent(),
+            system: system.clone(),
             network: Network::default(),
             battery: battery::read(),
             tray: Vec::new(),
@@ -116,7 +131,11 @@ impl Services {
             events,
         };
         audio::watch(services.tasks.clone());
-        network::watch(system, services.tasks.clone());
+        // Looking for networks can take seconds, so it has its own thread.
+        network::watch(system.clone(), start_worker("network-tasks", &services.events));
+        let bus_tasks = start_worker("bus-tasks", &services.events);
+        bluetooth::watch(system.clone(), bus_tasks.clone());
+        power_mode::watch(system, bus_tasks);
         (services, receiver)
     }
 
@@ -132,20 +151,46 @@ impl Services {
         spawn(name, move || work(&events));
     }
 
-    pub fn change_volume(&self, percent: i32) {
-        self.run(move |events| audio::change_volume(events, percent));
+    pub fn change_volume(&self, side: SoundSide, percent: i32) {
+        self.run(move |events| audio::change_volume(events, side, percent));
     }
 
-    pub fn set_volume(&self, percent: i32) {
-        self.run(move |events| audio::set_volume(events, percent));
+    pub fn set_volume(&self, side: SoundSide, percent: i32) {
+        self.run(move |events| audio::set_volume(events, side, percent));
     }
 
-    pub fn toggle_mute(&self) {
-        self.run(audio::toggle_mute);
+    pub fn toggle_mute(&self, side: SoundSide) {
+        self.run(move |events| audio::toggle_mute(events, side));
     }
 
-    pub fn toggle_microphone(&self) {
-        self.run(audio::toggle_microphone);
+    pub fn set_sound_device(&self, side: SoundSide, name: String) {
+        self.run(move |events| audio::set_device(events, side, &name));
+    }
+
+    /// Runs slow Bluetooth work, such as waiting for a device to answer.
+    pub fn run_bluetooth(&self, work: impl FnOnce(&Connection, &Sender<ServiceEvent>) + Send + 'static) {
+        if let Some(system) = self.system.clone() {
+            self.run_alone("bluetooth-work", move |events| work(&system, events));
+        }
+    }
+
+    pub fn set_power_mode(&self, mode: String) {
+        if let Some(system) = self.system.clone() {
+            self.run(move |events| power_mode::set(&system, events, &mode));
+        }
+    }
+
+    pub fn set_brightness(&self, percent: i32) {
+        if let Some(power) = self.power.clone() {
+            self.run(move |events| power.set_brightness(events, percent));
+        }
+    }
+
+    /// Asks the system not to sleep by itself, or allows it again.
+    pub fn keep_awake(&self, is_on: bool) {
+        if let Some(power) = self.power.clone() {
+            self.run(move |events| power.keep_awake(events, is_on));
+        }
     }
 
     pub fn connect_wifi(&self, name: String, password: Option<String>) {
@@ -153,7 +198,7 @@ impl Services {
     }
 
     pub fn set_wifi(&self, is_on: bool) {
-        self.run(move |events| network::set_wifi(events, is_on));
+        self.run_alone("wifi", move |events| network::set_wifi(events, is_on));
     }
 
     pub fn change_brightness(&self, percent: i32) {
@@ -219,6 +264,18 @@ impl Services {
             warn!("The tray thread has stopped");
         }
     }
+}
+
+/// Starts a thread that runs tasks one after another.
+fn start_worker(name: &str, events: &Sender<ServiceEvent>) -> mpsc::Sender<Task> {
+    let (tasks, waiting_tasks) = mpsc::channel::<Task>();
+    let events = events.clone();
+    spawn(name, move || {
+        for task in waiting_tasks {
+            task(&events);
+        }
+    });
+    tasks
 }
 
 fn spawn(name: &str, work: impl FnOnce() + Send + 'static) {

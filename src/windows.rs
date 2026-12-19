@@ -22,7 +22,8 @@ use crate::{
         canvas::Rect,
         frame::{Extents, Frame, FrameModel, FramePart, Sides},
         menu::keep_inside,
-        taskbar::taskbar_rect,
+        taskbar::split_screen,
+        theme::Theme,
     },
 };
 
@@ -79,12 +80,12 @@ pub struct ManagedWindow {
 }
 
 impl ManagedWindow {
-    pub fn extents(&self) -> Extents {
+    pub fn extents(&self, theme: Theme) -> Extents {
         match self.placement {
             _ if !self.is_decorated => Extents::default(),
             Placement::Fullscreen => Extents::default(),
-            Placement::Maximized => Extents::MAXIMIZED,
-            Placement::Normal | Placement::Snapped(_) => Extents::NORMAL,
+            Placement::Maximized => Extents::maximized(theme),
+            Placement::Normal | Placement::Snapped(_) => Extents::normal(theme),
         }
     }
 
@@ -133,7 +134,7 @@ impl ManagedWindow {
             .into()
     }
 
-    pub fn frame_model(&self, is_active: bool, pressed: Option<FramePart>) -> FrameModel {
+    pub fn frame_model(&self, is_active: bool, pressed: Option<FramePart>, hovered: Option<FramePart>) -> FrameModel {
         FrameModel {
             title: self.title.clone(),
             icon: self.icon.clone(),
@@ -141,6 +142,7 @@ impl ManagedWindow {
             is_maximized: self.placement == Placement::Maximized,
             can_maximize: self.can_maximize(),
             pressed,
+            hovered,
         }
     }
 }
@@ -313,7 +315,7 @@ impl Rwm {
         };
         let wanted_placement = managed.placement;
         managed.placement = Placement::Normal;
-        let extents = managed.extents();
+        let extents = managed.extents(self.shell.painter.theme);
         let requested = managed.window.geometry();
         let room = extents.within(area).size;
         let size = Size::from((requested.size.w.min(room.w), requested.size.h.min(room.h)));
@@ -469,7 +471,8 @@ impl Rwm {
     }
 
     pub fn frame_rect(&self, id: WindowId) -> Option<Rect> {
-        Some(self.windows.get(id)?.extents().around(self.content_rect(id)?))
+        let theme = self.shell.painter.theme;
+        Some(self.windows.get(id)?.extents(theme).around(self.content_rect(id)?))
     }
 
     /// Returns the part of a screen windows may cover when maximized.
@@ -479,8 +482,8 @@ impl Rwm {
         };
         let mut free = layer_map_for_output(output).non_exclusive_zone();
         free.loc += screen.loc;
-        let above_taskbar = Rect::new(screen.loc, (screen.size.w, taskbar_rect(screen).loc.y - screen.loc.y).into());
-        free.intersection(above_taskbar).unwrap_or(above_taskbar)
+        let (_, beside_taskbar) = split_screen(screen, &self.shell.painter);
+        free.intersection(beside_taskbar).unwrap_or(beside_taskbar)
     }
 
     /// Returns the screen that shows most of a window.
@@ -632,7 +635,7 @@ impl Rwm {
             managed.placement_before_fullscreen = previous;
         }
         managed.placement = placement;
-        let extents = managed.extents();
+        let extents = managed.extents(self.shell.painter.theme);
         let normal_content = managed.normal_content;
         mark_placement(&managed.window, placement);
         let area = self.work_area(&output);
@@ -671,7 +674,7 @@ impl Rwm {
             .map_or(managed.window.geometry().size, |content| content.size);
         let along_title = (pointer.x - f64::from(current.loc.x)) / f64::from(current.size.w.max(1));
         managed.placement = Placement::Normal;
-        let extents = managed.extents();
+        let extents = managed.extents(self.shell.painter.theme);
         let frame_size = extents.around(Rect::from_size(size)).size;
         let x = pointer.x - along_title * f64::from(frame_size.w);
         let content = extents.within(Rect::new((x.round() as i32, current.loc.y).into(), frame_size));

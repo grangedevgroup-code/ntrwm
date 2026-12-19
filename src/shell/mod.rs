@@ -3,12 +3,15 @@
 pub mod actions;
 pub mod dialogs;
 pub mod drag;
+pub mod files;
+pub mod flyout;
 pub mod launch;
 pub mod menus;
 pub mod notifications;
 pub mod pointer;
+pub mod start;
 
-use std::{collections::HashMap, path::PathBuf, rc::Rc};
+use std::{collections::HashMap, path::PathBuf};
 
 use smithay::{
     backend::renderer::{
@@ -24,19 +27,20 @@ use crate::{
     action::WindowId,
     apps::AppList,
     clock,
+    config::Config,
     render::to_color32f,
     state::Rwm,
     ui::{
         canvas::Rect,
         desktop::Desktop,
         dialog::Dialog,
+        flyout::Flyout,
         frame::FramePart,
-        icons::Icons,
-        overlays::{Switcher, Tooltip},
+        level::LevelBar,
+        overlays::{Notification, Switcher, Tooltip},
         panel::Painter,
+        start::StartMenu,
         taskbar::{TaskButton, Taskbar, TaskbarModel},
-        text::Fonts,
-        theme::ThemeKind,
     },
 };
 
@@ -55,6 +59,17 @@ pub struct Shell {
     /// Set when something the desktop draws may look different.
     pub needs_update: bool,
     pub menu: Option<OpenMenu>,
+    /// The Start menu of every look except the classic one.
+    pub start: Option<StartMenu>,
+    /// The open panel next to the tray.
+    pub flyout: Option<Flyout>,
+    pub level: LevelBar,
+    /// Copied text, newest first.
+    pub clipboard_history: Vec<String>,
+    /// Notifications of this session with the time they arrived, newest last.
+    pub notification_history: Vec<(String, Notification)>,
+    /// Set while notifications are only kept and not shown.
+    pub is_quiet: bool,
     /// The last dialog is in front.
     pub dialogs: Vec<Dialog<DialogKind>>,
     /// Whether the dialog in front has the keyboard.
@@ -72,23 +87,27 @@ pub struct Shell {
     pub pressed_task: Option<WindowId>,
     /// The title bar button the mouse holds down.
     pub pressed_frame: Option<(WindowId, FramePart)>,
+    /// The title bar button under the mouse.
+    pub hovered_frame: Option<(WindowId, FramePart)>,
     pub run_history: Vec<String>,
     layout: ShellLayout,
 }
 
 impl Shell {
-    pub fn new(theme: ThemeKind) -> Self {
+    pub fn new(config: &Config) -> Self {
         let mut desktop = Desktop::default();
-        desktop.reload();
+        desktop.reload(&config.desktop);
         Self {
-            painter: Painter {
-                fonts: Rc::new(Fonts::load()),
-                icons: Rc::new(Icons::default()),
-                theme,
-            },
+            painter: Painter::new(config.chosen_theme(), config.chosen_taskbar_side()),
             apps: AppList::load(),
             needs_update: true,
             menu: None,
+            start: None,
+            flyout: None,
+            level: LevelBar::default(),
+            clipboard_history: Vec::new(),
+            notification_history: Vec::new(),
+            is_quiet: false,
             dialogs: Vec::new(),
             is_dialog_active: false,
             taskbars: HashMap::new(),
@@ -102,12 +121,18 @@ impl Shell {
             layout: ShellLayout::default(),
             pressed_task: None,
             pressed_frame: None,
+            hovered_frame: None,
             run_history: Vec::new(),
         }
     }
 
     pub fn has_active_dialog(&self) -> bool {
         self.is_dialog_active && !self.dialogs.is_empty()
+    }
+
+    /// Returns whether a menu or panel is open that closes on the next click outside.
+    pub fn has_popup(&self) -> bool {
+        self.menu.is_some() || self.start.is_some() || self.flyout.is_some()
     }
 
     pub fn close_menu(&mut self) {
@@ -129,6 +154,7 @@ impl Shell {
         }
         self.pressed_task = self.pressed_task.filter(|pressed| *pressed != id);
         self.pressed_frame = self.pressed_frame.filter(|(pressed, _)| *pressed != id);
+        self.hovered_frame = self.hovered_frame.filter(|(hovered, _)| *hovered != id);
         self.needs_update = true;
     }
 
@@ -176,6 +202,7 @@ impl Rwm {
             has_changed |= self.shell.desktop.repaint(&painter, area, *scale);
         }
         has_changed |= self.update_notifications(&painter);
+        has_changed |= self.update_flyout(&painter);
         let active = self.active_output();
         let active_index = outputs.iter().position(|(output, ..)| Some(output) == active.as_ref());
         let Some((_, screen, scale)) = active_index.map(|index| &outputs[index]) else {
@@ -183,6 +210,9 @@ impl Rwm {
         };
         if let Some(open) = &mut self.shell.menu {
             has_changed |= open.menu.repaint(&painter);
+        }
+        if let Some(start) = &mut self.shell.start {
+            has_changed |= start.repaint(&painter);
         }
         let count = self.shell.dialogs.len();
         for (index, dialog) in self.shell.dialogs.iter_mut().enumerate() {
@@ -204,6 +234,9 @@ impl Rwm {
             notifications: self.shell.notifications.len(),
             has_switcher: self.shell.switcher.is_some(),
             has_tooltip: self.shell.tooltip.panel.rect().is_some(),
+            has_level: self.shell.level.panel.rect().is_some(),
+            has_start: self.shell.start.is_some(),
+            has_flyout: self.shell.flyout.is_some(),
             is_peeking: self.shell.is_peeking,
             desktop_icons: self.shell.desktop.panels().count(),
         };
@@ -232,23 +265,42 @@ impl Rwm {
             needs_attention: managed.needs_attention,
         });
         let battery_percent = self.services.battery.map(|battery| battery.percent);
-        let mut status = vec![self.services.network.icon()];
-        status.extend(
-            self.services
-                .audio
-                .map(|audio| if audio.is_muted { "volume-muted" } else { "volume" }),
-        );
-        status.extend(battery_percent.map(|_| "battery"));
         TaskbarModel {
-            is_start_open: self.shell.menu.as_ref().is_some_and(OpenMenu::is_start),
+            pins: self.taskbar_pins(),
+            hovered: self.input.hovered_part,
+            is_start_open: self.start_is_open(),
             tasks: tasks.collect(),
             tray: self.services.tray.iter().map(|item| item.picture.clone()).collect(),
-            status,
+            status: self.status_icons(),
             battery_percent,
-            clock: clock::time_label(self.config.clock_24_hours),
+            time: clock::time_label(self.config.clock_24_hours),
+            date: clock::short_date_label(),
             is_peeking: self.shell.is_peeking,
             pressed: self.shell.pressed_task,
         }
+    }
+
+    /// Returns the names of the built-in tray icons.
+    fn status_icons(&self) -> Vec<&'static str> {
+        let services = &self.services;
+        let mut icons = Vec::new();
+        if self.idle.is_kept_awake {
+            icons.push("awake");
+        }
+        icons.push("clipboard");
+        if services.bluetooth.has_adapter {
+            icons.push("bluetooth");
+        }
+        icons.push(services.network.icon());
+        let speakers = services.sound.speakers;
+        icons.extend(speakers.map(|level| if level.is_muted { "volume-muted" } else { "volume" }));
+        icons.extend(
+            services
+                .battery
+                .map(|battery| if battery.is_charging { "battery-charging" } else { "battery" }),
+        );
+        icons.push("bell");
+        icons
     }
 
     fn update_frames(&mut self, painter: &Painter) -> bool {
@@ -267,11 +319,12 @@ impl Rwm {
             let scale = output.current_scale().fractional_scale();
             let is_active = self.windows.focused == Some(id) && !self.shell.has_active_dialog();
             let pressed = self.shell.pressed_frame.filter(|(window, _)| *window == id).map(|(_, part)| part);
+            let hovered = self.shell.hovered_frame.filter(|(window, _)| *window == id).map(|(_, part)| part);
             let Some(managed) = self.windows.get_mut(id) else {
                 continue;
             };
             if managed.has_frame() {
-                let model = managed.frame_model(is_active, pressed);
+                let model = managed.frame_model(is_active, pressed, hovered);
                 has_changed |= managed.frame.show(painter, content, scale, &model);
             } else {
                 managed.frame.hide();
@@ -309,6 +362,9 @@ struct ShellLayout {
     notifications: usize,
     has_switcher: bool,
     has_tooltip: bool,
+    has_level: bool,
+    has_start: bool,
+    has_flyout: bool,
     is_peeking: bool,
     desktop_icons: usize,
 }

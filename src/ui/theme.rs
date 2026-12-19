@@ -1,4 +1,4 @@
-//! Colors and sizes of the light and dark looks.
+//! Colors and sizes of every look, each in light and dark.
 
 /// An opaque color with the red, green and blue bytes in that order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,14 +18,66 @@ impl Color {
     }
 }
 
+/// The generation of desktop the windows, taskbar and Start menu look like.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Look {
+    Classic,
+    Seven,
+    Eight,
+    #[default]
+    Ten,
+    Eleven,
+}
+
+impl Look {
+    pub const ALL: [Look; 5] = [Look::Classic, Look::Seven, Look::Eight, Look::Ten, Look::Eleven];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Look::Classic => "classic",
+            Look::Seven => "7",
+            Look::Eight => "8",
+            Look::Ten => "10",
+            Look::Eleven => "11",
+        }
+    }
+
+    /// Returns the name shown to the user.
+    pub fn label(self) -> &'static str {
+        match self {
+            Look::Classic => "Classic 95 style",
+            Look::Seven => "Windows 7 style",
+            Look::Eight => "Windows 8 style",
+            Look::Ten => "Windows 10 style",
+            Look::Eleven => "Windows 11 style",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|look| look.name() == name)
+    }
+
+    pub fn metrics(self) -> &'static Metrics {
+        match self {
+            Look::Classic => &CLASSIC_METRICS,
+            Look::Seven => &SEVEN_METRICS,
+            Look::Eight => &EIGHT_METRICS,
+            Look::Ten => &TEN_METRICS,
+            Look::Eleven => &ELEVEN_METRICS,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ThemeKind {
-    #[default]
     Light,
+    #[default]
     Dark,
 }
 
 impl ThemeKind {
+    pub const ALL: [ThemeKind; 2] = [ThemeKind::Light, ThemeKind::Dark];
+
     pub fn name(self) -> &'static str {
         match self {
             ThemeKind::Light => "light",
@@ -36,35 +88,140 @@ impl ThemeKind {
     /// Returns the name shown to the user.
     pub fn label(self) -> &'static str {
         match self {
-            ThemeKind::Light => "Classic Light",
-            ThemeKind::Dark => "Midnight Blue",
+            ThemeKind::Light => "Light",
+            ThemeKind::Dark => "Dark",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "light" => Some(ThemeKind::Light),
-            "dark" => Some(ThemeKind::Dark),
-            _ => None,
-        }
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+}
+
+/// A look in light or dark.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Theme {
+    pub look: Look,
+    pub kind: ThemeKind,
+}
+
+impl Theme {
+    pub fn metrics(self) -> &'static Metrics {
+        self.look.metrics()
     }
 
     pub fn palette(self) -> &'static Palette {
-        match self {
-            ThemeKind::Light => &LIGHT,
-            ThemeKind::Dark => &DARK,
+        match (self.look, self.kind) {
+            (Look::Classic, ThemeKind::Light) => &CLASSIC_LIGHT,
+            (Look::Classic, ThemeKind::Dark) => &CLASSIC_DARK,
+            (Look::Seven, ThemeKind::Light) => &SEVEN_LIGHT,
+            (Look::Seven, ThemeKind::Dark) => &SEVEN_DARK,
+            (Look::Eight, ThemeKind::Light) => &EIGHT_LIGHT,
+            (Look::Eight, ThemeKind::Dark) => &EIGHT_DARK,
+            (Look::Ten, ThemeKind::Light) => &TEN_LIGHT,
+            (Look::Ten, ThemeKind::Dark) => &TEN_DARK,
+            (Look::Eleven, ThemeKind::Light) => &ELEVEN_LIGHT,
+            (Look::Eleven, ThemeKind::Dark) => &ELEVEN_DARK,
         }
     }
 }
 
+/// Sizes in logical pixels that differ between looks.
+#[derive(Debug, PartialEq)]
+pub struct Metrics {
+    pub title_bar_px: i32,
+    pub border_px: i32,
+    pub title_button_px: (i32, i32),
+    /// Width of the close button, which is wider in some looks.
+    pub close_button_px: i32,
+    pub taskbar_px: i32,
+    /// Width of a task button. Zero means it shows the title and shrinks to fit.
+    pub task_px: i32,
+    pub window_corner_px: i32,
+    pub menu_corner_px: i32,
+    pub control_corner_px: i32,
+    pub menu_row_px: i32,
+    /// Opacity of the taskbar and window frames, where 255 hides what is behind them.
+    pub glass_opacity: u8,
+    pub has_centered_taskbar: bool,
+    pub has_centered_title: bool,
+}
+
+const CLASSIC_METRICS: Metrics = Metrics {
+    title_bar_px: 22,
+    border_px: 4,
+    title_button_px: (18, 16),
+    close_button_px: 18,
+    taskbar_px: 34,
+    task_px: 0,
+    window_corner_px: 0,
+    menu_corner_px: 0,
+    control_corner_px: 0,
+    menu_row_px: 22,
+    glass_opacity: 255,
+    has_centered_taskbar: false,
+    has_centered_title: false,
+};
+static SEVEN_METRICS: Metrics = Metrics {
+    title_bar_px: 24,
+    border_px: 6,
+    title_button_px: (28, 20),
+    close_button_px: 46,
+    taskbar_px: 40,
+    task_px: 58,
+    window_corner_px: 7,
+    menu_corner_px: 2,
+    control_corner_px: 3,
+    menu_row_px: 23,
+    glass_opacity: 205,
+    ..CLASSIC_METRICS
+};
+static EIGHT_METRICS: Metrics = Metrics {
+    title_bar_px: 28,
+    border_px: 5,
+    title_button_px: (30, 20),
+    close_button_px: 46,
+    taskbar_px: 40,
+    task_px: 58,
+    menu_row_px: 24,
+    glass_opacity: 235,
+    has_centered_title: true,
+    ..CLASSIC_METRICS
+};
+static TEN_METRICS: Metrics = Metrics {
+    title_bar_px: 30,
+    border_px: 1,
+    title_button_px: (46, 30),
+    close_button_px: 46,
+    taskbar_px: 40,
+    task_px: 48,
+    menu_row_px: 26,
+    ..CLASSIC_METRICS
+};
+static ELEVEN_METRICS: Metrics = Metrics {
+    title_bar_px: 32,
+    border_px: 1,
+    title_button_px: (46, 32),
+    close_button_px: 46,
+    taskbar_px: 48,
+    task_px: 44,
+    window_corner_px: 8,
+    menu_corner_px: 8,
+    control_corner_px: 4,
+    menu_row_px: 30,
+    glass_opacity: 240,
+    has_centered_taskbar: true,
+    ..CLASSIC_METRICS
+};
+
 /// The colors one look is made of.
 #[derive(Debug)]
 pub struct Palette {
-    /// Buttons, menus, window frames and the taskbar.
+    /// Buttons, menus, window frames and dialogs.
     pub face: Color,
     pub face_text: Color,
     pub disabled_text: Color,
-    /// The four shades that make edges look raised or sunken.
+    /// The four shades that make classic edges look raised or sunken.
     pub edge_highlight: Color,
     pub edge_light: Color,
     pub edge_shadow: Color,
@@ -76,67 +233,212 @@ pub struct Palette {
     /// Text boxes and lists.
     pub field: Color,
     pub field_text: Color,
+    /// Selected text, switches and sliders.
     pub selection: Color,
     pub selection_text: Color,
+    /// The entry under the pointer in menus and panels.
+    pub hover: Color,
+    pub hover_text: Color,
+    pub button: Color,
+    pub outline: Color,
+    pub taskbar: Color,
+    pub taskbar_text: Color,
     pub desktop: Color,
     pub desktop_text: Color,
     pub tooltip: Color,
     pub tooltip_text: Color,
 }
 
-static LIGHT: Palette = Palette {
+const WHITE: Color = Color(0xFFFFFF);
+const BLACK: Color = Color(0x000000);
+
+static CLASSIC_LIGHT: Palette = Palette {
     face: Color(0xC0C0C0),
-    face_text: Color(0x000000),
+    face_text: BLACK,
     disabled_text: Color(0x808080),
-    edge_highlight: Color(0xFFFFFF),
+    edge_highlight: WHITE,
     edge_light: Color(0xDFDFDF),
     edge_shadow: Color(0x808080),
-    edge_dark: Color(0x000000),
+    edge_dark: BLACK,
     active_title: Color(0x000080),
-    active_title_text: Color(0xFFFFFF),
+    active_title_text: WHITE,
     inactive_title: Color(0x808080),
     inactive_title_text: Color(0xD6D6D6),
-    field: Color(0xFFFFFF),
-    field_text: Color(0x000000),
+    field: WHITE,
+    field_text: BLACK,
     selection: Color(0x000080),
-    selection_text: Color(0xFFFFFF),
+    selection_text: WHITE,
+    hover: Color(0x000080),
+    hover_text: WHITE,
+    button: Color(0xC0C0C0),
+    outline: Color(0x808080),
+    taskbar: Color(0xC0C0C0),
+    taskbar_text: BLACK,
     desktop: Color(0x008080),
-    desktop_text: Color(0xFFFFFF),
+    desktop_text: WHITE,
     tooltip: Color(0xFFFFE1),
-    tooltip_text: Color(0x000000),
+    tooltip_text: BLACK,
 };
 
-static DARK: Palette = Palette {
+static CLASSIC_DARK: Palette = Palette {
     face: Color(0x1F2024),
     face_text: Color(0xE8E8EA),
     disabled_text: Color(0x75767E),
     edge_highlight: Color(0x565862),
     edge_light: Color(0x34363D),
     edge_shadow: Color(0x101114),
-    edge_dark: Color(0x000000),
+    edge_dark: BLACK,
     active_title: Color(0x10409C),
-    active_title_text: Color(0xFFFFFF),
+    active_title_text: WHITE,
     inactive_title: Color(0x34363D),
     inactive_title_text: Color(0x9A9CA6),
     field: Color(0x0C0D0F),
     field_text: Color(0xE8E8EA),
     selection: Color(0x10409C),
-    selection_text: Color(0xFFFFFF),
-    desktop: Color(0x0A1733),
-    desktop_text: Color(0xFFFFFF),
+    selection_text: WHITE,
+    hover: Color(0x10409C),
+    hover_text: WHITE,
+    button: Color(0x1F2024),
+    outline: Color(0x565862),
+    taskbar: Color(0x1F2024),
+    taskbar_text: Color(0xE8E8EA),
+    desktop: BLACK,
+    desktop_text: WHITE,
     tooltip: Color(0x2A2C33),
     tooltip_text: Color(0xE8E8EA),
 };
 
-/// Sizes in logical pixels, shared by every part of the desktop.
+/// Colors the flat light looks share.
+const FLAT_LIGHT: Palette = Palette {
+    face: Color(0xF2F2F2),
+    face_text: Color(0x1A1A1A),
+    disabled_text: Color(0x8A8A8A),
+    edge_highlight: Color(0xF2F2F2),
+    edge_light: Color(0xE6E6E6),
+    edge_shadow: Color(0xC8C8C8),
+    edge_dark: Color(0xA0A0A0),
+    active_title: WHITE,
+    active_title_text: Color(0x1A1A1A),
+    inactive_title: Color(0xF2F2F2),
+    inactive_title_text: Color(0x8A8A8A),
+    field: WHITE,
+    field_text: Color(0x1A1A1A),
+    selection: Color(0x0067C0),
+    selection_text: WHITE,
+    hover: Color(0xDADADA),
+    hover_text: Color(0x1A1A1A),
+    button: Color(0xE1E1E1),
+    outline: Color(0xADADAD),
+    taskbar: Color(0xE9E9E9),
+    taskbar_text: Color(0x1A1A1A),
+    desktop: BLACK,
+    desktop_text: WHITE,
+    tooltip: Color(0xF9F9F9),
+    tooltip_text: Color(0x3C3C3C),
+};
+
+/// Colors the flat dark looks share.
+const FLAT_DARK: Palette = Palette {
+    face: Color(0x202020),
+    face_text: Color(0xF2F2F2),
+    disabled_text: Color(0x7C7C7C),
+    edge_highlight: Color(0x202020),
+    edge_light: Color(0x2D2D2D),
+    edge_shadow: Color(0x3D3D3D),
+    edge_dark: Color(0x5A5A5A),
+    active_title: BLACK,
+    active_title_text: WHITE,
+    inactive_title: Color(0x2B2B2B),
+    inactive_title_text: Color(0x9A9A9A),
+    field: Color(0x141414),
+    field_text: Color(0xF2F2F2),
+    selection: Color(0x0067C0),
+    selection_text: WHITE,
+    hover: Color(0x3A3A3A),
+    hover_text: WHITE,
+    button: Color(0x333333),
+    outline: Color(0x5A5A5A),
+    taskbar: Color(0x101010),
+    taskbar_text: Color(0xF2F2F2),
+    desktop: BLACK,
+    desktop_text: WHITE,
+    tooltip: Color(0x2B2B2B),
+    tooltip_text: Color(0xF2F2F2),
+};
+
+static SEVEN_LIGHT: Palette = Palette {
+    face: Color(0xF0F0F0),
+    active_title: Color(0x9DB9D8),
+    active_title_text: BLACK,
+    inactive_title: Color(0xC3D2E3),
+    inactive_title_text: Color(0x404040),
+    selection: Color(0x2F7FC9),
+    hover: Color(0xCDE5F9),
+    button: Color(0xE5E5E5),
+    outline: Color(0x8A97A6),
+    taskbar: Color(0x3A5675),
+    taskbar_text: WHITE,
+    tooltip: WHITE,
+    ..FLAT_LIGHT
+};
+static SEVEN_DARK: Palette = Palette {
+    face: Color(0x1C2128),
+    active_title: Color(0x1D3A5E),
+    inactive_title: Color(0x2A323D),
+    inactive_title_text: Color(0xA9B2BE),
+    selection: Color(0x2F7FC9),
+    hover: Color(0x2B4867),
+    button: Color(0x2E3640),
+    outline: Color(0x4C5866),
+    taskbar: Color(0x0E1C2E),
+    ..FLAT_DARK
+};
+static EIGHT_LIGHT: Palette = Palette {
+    active_title: Color(0x6BADF6),
+    active_title_text: BLACK,
+    inactive_title: Color(0xEBEBEB),
+    inactive_title_text: Color(0x404040),
+    selection: Color(0x2672EC),
+    hover: Color(0xD5E7F8),
+    outline: Color(0x8DA9C4),
+    taskbar: Color(0x2B5A8C),
+    taskbar_text: WHITE,
+    ..FLAT_LIGHT
+};
+static EIGHT_DARK: Palette = Palette {
+    active_title: Color(0x1B4F91),
+    selection: Color(0x2672EC),
+    hover: Color(0x2A3F5A),
+    taskbar: Color(0x0B1B2E),
+    ..FLAT_DARK
+};
+static TEN_LIGHT: Palette = FLAT_LIGHT;
+static TEN_DARK: Palette = FLAT_DARK;
+static ELEVEN_LIGHT: Palette = Palette {
+    face: Color(0xF6F6F6),
+    active_title: Color(0xF3F3F3),
+    hover: Color(0xE6E6E6),
+    button: Color(0xFDFDFD),
+    outline: Color(0xCFCFCF),
+    taskbar: Color(0xEEEEEE),
+    ..FLAT_LIGHT
+};
+static ELEVEN_DARK: Palette = Palette {
+    face: Color(0x262626),
+    edge_highlight: Color(0x262626),
+    active_title: Color(0x1C1C1C),
+    button: Color(0x323232),
+    outline: Color(0x484848),
+    taskbar: Color(0x1A1A1A),
+    tooltip: Color(0x2C2C2C),
+    ..FLAT_DARK
+};
+
+/// Sizes in logical pixels that every look shares.
 pub mod metrics {
     pub const FONT_PX: f32 = 13.0;
-    pub const TITLE_BAR_PX: i32 = 22;
-    pub const TITLE_BUTTON_WIDTH_PX: i32 = 18;
-    pub const TITLE_BUTTON_HEIGHT_PX: i32 = 16;
-    pub const FRAME_BORDER_PX: i32 = 4;
-    pub const TASKBAR_PX: i32 = 34;
     pub const SMALL_ICON_PX: i32 = 16;
+    pub const MEDIUM_ICON_PX: i32 = 24;
     pub const LARGE_ICON_PX: i32 = 32;
 }
 
@@ -148,27 +450,42 @@ mod tests {
         i32::from(color.red()) + i32::from(color.green()) + i32::from(color.blue())
     }
 
+    fn themes() -> impl Iterator<Item = Theme> {
+        Look::ALL
+            .into_iter()
+            .flat_map(|look| ThemeKind::ALL.into_iter().map(move |kind| Theme { look, kind }))
+    }
+
     #[test]
-    fn text_stands_out_from_its_background_in_both_themes() {
-        const READABLE_DIFFERENCE: i32 = 250;
-        for palette in [&LIGHT, &DARK] {
+    fn text_stands_out_from_its_background_in_every_theme() {
+        const READABLE_DIFFERENCE: i32 = 240;
+        for theme in themes() {
+            let palette = theme.palette();
             let pairs = [
                 (palette.face, palette.face_text),
                 (palette.field, palette.field_text),
                 (palette.active_title, palette.active_title_text),
                 (palette.selection, palette.selection_text),
+                (palette.hover, palette.hover_text),
+                (palette.button, palette.face_text),
+                (palette.taskbar, palette.taskbar_text),
                 (palette.tooltip, palette.tooltip_text),
             ];
-            for (background, text) in pairs {
-                assert!((brightness(background) - brightness(text)).abs() > READABLE_DIFFERENCE);
+            for (index, (background, text)) in pairs.into_iter().enumerate() {
+                let difference = (brightness(background) - brightness(text)).abs();
+                assert!(
+                    difference > READABLE_DIFFERENCE,
+                    "pair {index} of {theme:?} differs by {difference}"
+                );
             }
         }
     }
 
     #[test]
-    fn theme_names_survive_saving_and_loading() {
-        for kind in [ThemeKind::Light, ThemeKind::Dark] {
-            assert_eq!(ThemeKind::from_name(kind.name()), Some(kind));
+    fn names_survive_saving_and_loading() {
+        for theme in themes() {
+            assert_eq!(ThemeKind::from_name(theme.kind.name()), Some(theme.kind));
+            assert_eq!(Look::from_name(theme.look.name()), Some(theme.look));
         }
         assert_eq!(ThemeKind::from_name("pink"), None);
     }

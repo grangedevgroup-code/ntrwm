@@ -11,7 +11,8 @@ use crate::{
     ui::{
         dialog::{Control, Dialog, DialogEvent, Widget},
         menu::{Anchor, MenuIcon, MenuItem, MenuStyle},
-        theme::ThemeKind,
+        taskbar::TaskbarSide,
+        theme::{Look, ThemeKind},
     },
 };
 
@@ -21,7 +22,6 @@ const MAX_PICTURES: usize = 100;
 const SPEEDS: [(&str, f64); 5] = [("Slowest", -0.8), ("Slow", -0.4), ("Normal", 0.0), ("Fast", 0.4), ("Fastest", 0.8)];
 const SCREEN_OFF_MINUTES: [u32; 6] = [0, 5, 10, 15, 30, 60];
 const SCALES: [f64; 7] = [1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
-const THEMES: [ThemeKind; 2] = [ThemeKind::Light, ThemeKind::Dark];
 /// Names shown to the user with the layout and variant the system knows.
 const KEYBOARD_LAYOUTS: [(&str, &str, &str); 22] = [
     ("System default", "", ""),
@@ -66,6 +66,17 @@ mod wifi {
     pub const OK: usize = 3;
 }
 
+/// Control numbers of the dialog for a new file name.
+mod rename {
+    pub const NAME: usize = 2;
+    pub const OK: usize = 3;
+}
+
+/// Control numbers of the dialog that empties the trash.
+mod trash {
+    pub const YES: usize = 0;
+}
+
 /// Control numbers of the Settings dialog.
 mod settings {
     pub const CANCEL: usize = 1;
@@ -82,6 +93,8 @@ mod settings {
     pub const NATURAL_SCROLL: usize = 12;
     pub const CLOCK: usize = 13;
     pub const LOCK: usize = 14;
+    pub const LOOK: usize = 15;
+    pub const TASKBAR: usize = 16;
 }
 
 /// The values behind the lists of the Settings dialog.
@@ -102,6 +115,8 @@ pub enum DialogKind {
     ShutDown,
     Settings(SettingsChoices),
     WifiPassword(String),
+    Rename(PathBuf),
+    EmptyTrash,
     Message,
 }
 
@@ -122,7 +137,9 @@ impl Rwm {
         let Some(screen) = self.active_output().map(|output| self.work_area(&output)) else {
             return;
         };
-        self.shell.dialogs.push(Dialog::new(kind, title, icon, size, controls, screen));
+        self.shell
+            .dialogs
+            .push(Dialog::new(kind, title, icon, size, controls, screen, self.theme()));
         self.activate_dialog();
     }
 
@@ -162,7 +179,7 @@ impl Rwm {
 
     pub fn show_about(&mut self) {
         let text = format!(
-            "ntrwm {}\nA Wayland window manager with a classic desktop built in.\nScreen: {}",
+            "ntrwm {}\nA Wayland window manager with a full desktop built in.\nScreen: {}",
             env!("CARGO_PKG_VERSION"),
             self.active_output()
                 .and_then(|output| output.current_mode())
@@ -226,6 +243,45 @@ impl Rwm {
         self.open_dialog(DialogKind::WifiPassword(name), "Wi-Fi Password", "network", (366, 130), controls);
     }
 
+    pub fn ask_file_name(&mut self, path: PathBuf) {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let controls = vec![
+            icon(crate::files::picture_for(&path)),
+            label("Type a name:", (62, 14), (290, 20)),
+            Control::new(Widget::text(&name), (62, 40), (290, 24)),
+            button("OK", (178, 80)),
+            button("Cancel", (268, 80)),
+        ];
+        self.open_dialog(DialogKind::Rename(path), "Rename", "file", (366, 118), controls);
+    }
+
+    pub fn ask_empty_trash(&mut self) {
+        let controls = vec![
+            button("Yes", (178, 80)),
+            button("No", (268, 80)),
+            icon("warning"),
+            label(
+                "Everything in the Trash will be deleted. You cannot get it back. Do you want to continue?",
+                (62, 14),
+                (290, 56),
+            ),
+        ];
+        self.open_dialog(DialogKind::EmptyTrash, "Empty Trash", "trash", (366, 118), controls);
+    }
+
+    /// Shows names and values below each other.
+    pub fn show_details(&mut self, title: &str, icon_name: &'static str, lines: &[(&str, &str)]) {
+        const LINE_PX: i32 = 24;
+        let bottom = 18 + lines.len() as i32 * LINE_PX + 12;
+        let mut controls = vec![button("OK", (318, bottom)), icon(icon_name)];
+        for (index, (name, value)) in lines.iter().enumerate() {
+            let y = 18 + index as i32 * LINE_PX;
+            controls.push(label(&format!("{name}:"), (62, y), (70, 20)));
+            controls.push(label(value, (136, y), (270, 20)));
+        }
+        self.open_dialog(DialogKind::Message, title, icon_name, (416, bottom + 38), controls);
+    }
+
     pub fn show_settings(&mut self) {
         if self.raise_dialog(|kind| matches!(kind, DialogKind::Settings(_))) {
             return;
@@ -235,7 +291,7 @@ impl Rwm {
             screens: self.screen_choices(),
         };
         let controls = settings_controls(&self.config, &choices);
-        self.open_dialog(DialogKind::Settings(choices), "Desktop Settings", "display", (420, 452), controls);
+        self.open_dialog(DialogKind::Settings(choices), "Desktop Settings", "display", (420, 512), controls);
     }
 
     fn screen_choices(&self) -> Vec<ScreenChoices> {
@@ -335,7 +391,23 @@ impl Rwm {
                     .connect_wifi(name.clone(), Some(dialog.text(wifi::PASSWORD).to_owned()));
                 self.close_dialog();
             }
-            DialogKind::Run | DialogKind::ShutDown | DialogKind::WifiPassword(_) | DialogKind::Message => self.close_dialog(),
+            DialogKind::Rename(path) if control == rename::OK => {
+                let (path, name) = (path.clone(), dialog.text(rename::NAME).trim().to_owned());
+                match self.rename_file(&path, &name) {
+                    Ok(()) => self.close_dialog(),
+                    Err(problem) => self.show_message("error", "Rename", &problem),
+                }
+            }
+            DialogKind::EmptyTrash if control == trash::YES => {
+                self.close_dialog();
+                self.empty_trash();
+            }
+            DialogKind::Run
+            | DialogKind::ShutDown
+            | DialogKind::WifiPassword(_)
+            | DialogKind::Rename(_)
+            | DialogKind::EmptyTrash
+            | DialogKind::Message => self.close_dialog(),
         }
     }
 
@@ -438,68 +510,90 @@ fn settings_controls(config: &Config, choices: &SettingsChoices) -> Vec<Control>
     let screen = choices.screens.first();
 
     vec![
-        button("OK", (138, 416)),
-        button("Cancel", (228, 416)),
-        button("Apply", (318, 416)),
+        button("OK", (138, 476)),
+        button("Cancel", (228, 476)),
+        button("Apply", (318, 476)),
         field(
             choice(
-                THEMES.iter().map(|theme| theme.label().to_owned()).collect(),
-                usize::from(config.theme_kind() == ThemeKind::Dark),
+                ThemeKind::ALL.iter().map(|theme| theme.label().to_owned()).collect(),
+                usize::from(config.chosen_theme().kind == ThemeKind::Dark),
             ),
-            28,
+            58,
         ),
-        field(choice(pictures, picture), 58),
+        field(choice(pictures, picture), 88),
         field(
             screen.map_or_else(nothing, |_| {
                 choice(choices.screens.iter().map(|screen| screen.name.clone()).collect(), 0)
             }),
-            114,
+            174,
         ),
-        field(screen.map_or_else(nothing, mode_choice), 144),
-        field(screen.map_or_else(nothing, scale_choice), 174),
+        field(screen.map_or_else(nothing, mode_choice), 204),
+        field(screen.map_or_else(nothing, scale_choice), 234),
         field(
             choice(
                 KEYBOARD_LAYOUTS.iter().map(|(name, ..)| (*name).to_owned()).collect(),
                 KEYBOARD_LAYOUTS.iter().position(is_layout).unwrap_or(0),
             ),
-            230,
+            290,
         ),
         field(
             choice(
                 SPEEDS.iter().map(|(name, _)| (*name).to_owned()).collect(),
                 closest_speed(config.pointer.speed),
             ),
-            260,
+            320,
         ),
         field(
             choice(
                 SCREEN_OFF_MINUTES.iter().map(minutes_label).collect(),
                 closest_minutes(config.screen_off_minutes),
             ),
-            344,
+            404,
         ),
-        check("Tap touchpad to click", config.pointer.tap_to_click, (LABEL_X, 290)),
-        check("Natural scrolling", config.pointer.natural_scroll, (222, 290)),
-        check("24-hour clock", config.clock_24_hours, (LABEL_X, 374)),
-        check("Lock when screen turns off", config.lock_with_screen_off, (222, 374)),
-        group("Appearance", 8, 84),
-        group("Screen", 94, 114),
-        group("Keyboard and Mouse", 210, 108),
-        group("General", 324, 80),
-        label("Theme:", (LABEL_X, 32), (110, 20)),
-        label("Background:", (LABEL_X, 62), (110, 20)),
-        label("Screen:", (LABEL_X, 118), (110, 20)),
-        label("Resolution:", (LABEL_X, 148), (110, 20)),
-        label("Size:", (LABEL_X, 178), (110, 20)),
-        label("Keyboard layout:", (LABEL_X, 234), (120, 20)),
-        label("Mouse speed:", (LABEL_X, 264), (110, 20)),
-        label("Turn off screen:", (LABEL_X, 348), (120, 20)),
+        check("Tap touchpad to click", config.pointer.tap_to_click, (LABEL_X, 350)),
+        check("Natural scrolling", config.pointer.natural_scroll, (222, 350)),
+        check("24-hour clock", config.clock_24_hours, (LABEL_X, 434)),
+        check("Lock when screen turns off", config.lock_with_screen_off, (222, 434)),
+        field(
+            choice(
+                Look::ALL.iter().map(|look| look.label().to_owned()).collect(),
+                position_of(&Look::ALL, config.chosen_theme().look),
+            ),
+            28,
+        ),
+        field(
+            choice(
+                TaskbarSide::ALL.iter().map(|side| side.label().to_owned()).collect(),
+                position_of(&TaskbarSide::ALL, config.chosen_taskbar_side()),
+            ),
+            118,
+        ),
+        group("Appearance", 8, 144),
+        group("Screen", 154, 114),
+        group("Keyboard and Mouse", 270, 108),
+        group("General", 384, 80),
+        label("Style:", (LABEL_X, 32), (110, 20)),
+        label("Theme:", (LABEL_X, 62), (110, 20)),
+        label("Background:", (LABEL_X, 92), (110, 20)),
+        label("Taskbar:", (LABEL_X, 122), (110, 20)),
+        label("Screen:", (LABEL_X, 178), (110, 20)),
+        label("Resolution:", (LABEL_X, 208), (110, 20)),
+        label("Size:", (LABEL_X, 238), (110, 20)),
+        label("Keyboard layout:", (LABEL_X, 294), (120, 20)),
+        label("Mouse speed:", (LABEL_X, 324), (110, 20)),
+        label("Turn off screen:", (LABEL_X, 408), (120, 20)),
     ]
+}
+
+fn position_of<T: PartialEq>(choices: &[T], wanted: T) -> usize {
+    choices.iter().position(|choice| *choice == wanted).unwrap_or(0)
 }
 
 /// Returns the settings the dialog shows. Values it does not know stay as they were.
 fn read_settings(dialog: &Dialog<DialogKind>, choices: &SettingsChoices, mut config: Config) -> Config {
-    config.theme = THEMES[dialog.selected(settings::THEME)].name().to_owned();
+    config.look = Look::ALL[dialog.selected(settings::LOOK)].name().to_owned();
+    config.taskbar_side = TaskbarSide::ALL[dialog.selected(settings::TASKBAR)].name().to_owned();
+    config.theme = ThemeKind::ALL[dialog.selected(settings::THEME)].name().to_owned();
     let picture = dialog
         .selected(settings::WALLPAPER)
         .checked_sub(1)
@@ -592,7 +686,15 @@ mod tests {
         let controls = settings_controls(config, &choices());
         let screen = Rect::from_size((1280, 720).into());
         (
-            Dialog::new(DialogKind::Settings(choices()), "Settings", "display", (420, 452), controls, screen),
+            Dialog::new(
+                DialogKind::Settings(choices()),
+                "Settings",
+                "display",
+                (420, 512),
+                controls,
+                screen,
+                config.chosen_theme(),
+            ),
             choices(),
         )
     }
@@ -611,12 +713,15 @@ mod tests {
     #[test]
     fn chosen_values_are_read_back() {
         let (mut dialog, choices) = open(&Config::default());
-        dialog.select(settings::THEME, 1);
+        dialog.select(settings::LOOK, 4);
+        dialog.select(settings::TASKBAR, 2);
+        dialog.select(settings::THEME, 0);
         dialog.select(settings::WALLPAPER, 1);
         dialog.select(settings::RESOLUTION, 1);
         dialog.select(settings::SCALE, 2);
         let config = read_settings(&dialog, &choices, Config::default());
-        assert_eq!((config.theme.as_str(), config.wallpaper.as_str()), ("dark", "/a.png"));
+        assert_eq!((config.theme.as_str(), config.wallpaper.as_str()), ("light", "/a.png"));
+        assert_eq!((config.look.as_str(), config.taskbar_side.as_str()), ("11", "left"));
         assert_eq!(config.displays["DP-1"].width_px, Some(1280));
         assert_eq!(config.displays["DP-1"].scale, Some(1.5));
     }

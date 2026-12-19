@@ -14,18 +14,20 @@ use tracing::warn;
 
 use super::Wallpaper;
 use crate::{
-    services::{CloseReason, audio::Audio},
+    clock,
+    services::{Audio, CloseReason, SoundSide},
     state::Rwm,
     ui::{
+        level::Level,
         overlays::{Notification, NotificationPanel, NotificationPart},
         panel::Painter,
-        taskbar::TaskbarPart,
     },
 };
 
 const MAX_SHOWN: usize = 5;
 const GAP_PX: i32 = 6;
-const VOLUME_LEVEL_TIME: Duration = Duration::from_millis(1500);
+const MAX_HISTORY: usize = 50;
+const LEVEL_TIME: Duration = Duration::from_millis(1500);
 
 pub struct ShownNotification {
     pub content: NotificationPanel,
@@ -36,6 +38,10 @@ impl Rwm {
     /// Shows a notification, replacing the one with the same number.
     pub fn show_notification(&mut self, notification: Notification, timeout: Option<Duration>) {
         let id = notification.id;
+        self.remember_notification(&notification);
+        if self.shell.is_quiet {
+            return;
+        }
         let timer = timeout.and_then(|timeout| {
             let timer = Timer::from_duration(timeout);
             let expire = move |_, (): &mut (), state: &mut Rwm| {
@@ -67,6 +73,16 @@ impl Rwm {
         if self.shell.notifications.len() > MAX_SHOWN {
             let oldest = self.shell.notifications[0].content.notification.id;
             self.dismiss_notification(oldest, CloseReason::Expired);
+        }
+        self.shell.needs_update = true;
+    }
+
+    fn remember_notification(&mut self, notification: &Notification) {
+        let history = &mut self.shell.notification_history;
+        history.retain(|(_, old)| old.id != notification.id);
+        history.push((clock::time_label(self.config.clock_24_hours), notification.clone()));
+        if history.len() > MAX_HISTORY {
+            history.remove(0);
         }
         self.shell.needs_update = true;
     }
@@ -132,18 +148,38 @@ impl Rwm {
         has_changed
     }
 
-    /// Shows the volume for a moment above its icon.
-    pub fn show_volume_level(&mut self, audio: Audio) {
-        let text = if audio.is_muted {
-            "Muted".to_owned()
-        } else {
-            format!("Volume: {}%", audio.percent)
+    pub fn show_sound_level(&mut self, side: SoundSide, level: Audio) {
+        let icon = match (side, level.is_muted) {
+            (SoundSide::Speakers, false) => "volume",
+            (SoundSide::Speakers, true) => "volume-muted",
+            (SoundSide::Microphone, false) => "microphone",
+            (SoundSide::Microphone, true) => "microphone-muted",
         };
-        let name = if audio.is_muted { "volume-muted" } else { "volume" };
-        // The icon may have changed with the volume, so the taskbar is painted first.
-        self.update_shell();
-        self.show_tooltip(text, TaskbarPart::Status(name));
-        self.hide_tooltip_after(VOLUME_LEVEL_TIME);
+        self.show_level(Level {
+            icon,
+            percent: level.percent,
+            is_off: level.is_muted,
+        });
+    }
+
+    /// Shows a level for a moment. The open tray panel already shows it.
+    pub fn show_level(&mut self, level: Level) {
+        let Some(output) = self.active_output().filter(|_| self.shell.flyout.is_none()) else {
+            return;
+        };
+        let (area, scale) = (self.work_area(&output), output.current_scale().fractional_scale());
+        let painter = self.shell.painter.clone();
+        self.shell.level.show(&painter, level, area, scale);
+        let old_timer = self.shell.level.timer.take();
+        self.stop_timer(old_timer);
+        let timer = self.handle.insert_source(Timer::from_duration(LEVEL_TIME), |_, (), state| {
+            state.shell.level.timer = None;
+            state.shell.level.panel.hide();
+            state.queue_redraw_all();
+            TimeoutAction::Drop
+        });
+        self.shell.level.timer = timer.inspect_err(|error| warn!(%error, "The level will stay open")).ok();
+        self.queue_redraw_all();
     }
 
     pub fn wallpaper_loaded(&mut self, output: String, path: PathBuf, size_px: (i32, i32), pixels: &[u8]) {

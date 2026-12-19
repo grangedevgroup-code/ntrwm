@@ -3,7 +3,11 @@
 use std::{
     io::{BufRead, BufReader},
     process::{Command, Stdio},
-    sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
 };
 
 use smithay::reexports::calloop::channel::Sender;
@@ -30,67 +34,129 @@ fn parse(text: &str) -> Option<Audio> {
     })
 }
 
-fn read() -> Option<Audio> {
-    let text = output_of("wpctl", &["get-volume", SPEAKERS])
+/// A pair of speakers or a microphone that programs can use.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SoundDevice {
+    pub name: String,
+    pub label: String,
+    pub is_default: bool,
+}
+
+/// Whether something is about the speakers or the microphone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SoundSide {
+    Speakers,
+    Microphone,
+}
+
+impl SoundSide {
+    fn target(self) -> &'static str {
+        match self {
+            SoundSide::Speakers => SPEAKERS,
+            SoundSide::Microphone => MICROPHONE,
+        }
+    }
+
+    fn pulse_name(self) -> &'static str {
+        match self {
+            SoundSide::Speakers => "sink",
+            SoundSide::Microphone => "source",
+        }
+    }
+}
+
+/// Everything about sound the desktop shows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sound {
+    pub speakers: Option<Audio>,
+    pub microphone: Option<Audio>,
+    pub outputs: Vec<SoundDevice>,
+    pub inputs: Vec<SoundDevice>,
+}
+
+fn read_level(side: SoundSide) -> Option<Audio> {
+    let text = output_of("wpctl", &["get-volume", side.target()])
         .inspect_err(|error| debug!(error, "Could not read the volume"))
         .ok()?;
     parse(text.trim())
 }
 
-fn change(events: &Sender<ServiceEvent>, arguments: &[&str]) {
+/// Reads the list that pactl prints, without the copies of speakers that look like microphones.
+fn parse_devices(list: &str, default: &str) -> Vec<SoundDevice> {
+    let names = list.lines().filter_map(|line| line.trim().strip_prefix("Name: "));
+    let labels = list.lines().filter_map(|line| line.trim().strip_prefix("Description: "));
+    names
+        .zip(labels)
+        .filter(|(name, _)| !name.ends_with(".monitor"))
+        .map(|(name, label)| SoundDevice {
+            name: name.to_owned(),
+            label: label.to_owned(),
+            is_default: name == default,
+        })
+        .collect()
+}
+
+fn read_devices(side: SoundSide) -> Vec<SoundDevice> {
+    let kind = side.pulse_name();
+    let list = output_of("pactl", &["list", &format!("{kind}s")]).unwrap_or_default();
+    let default = output_of("pactl", &[&format!("get-default-{kind}")]).unwrap_or_default();
+    parse_devices(&list, default.trim())
+}
+
+fn read() -> Sound {
+    Sound {
+        speakers: read_level(SoundSide::Speakers),
+        microphone: read_level(SoundSide::Microphone),
+        outputs: read_devices(SoundSide::Speakers),
+        inputs: read_devices(SoundSide::Microphone),
+    }
+}
+
+fn change(events: &Sender<ServiceEvent>, side: SoundSide, arguments: &[&str]) {
     if let Err(error) = output_of("wpctl", arguments) {
         info!(error, "Could not change the sound");
     }
-    send(
-        events,
-        ServiceEvent::Audio {
-            audio: read(),
-            show_level: true,
-        },
-    );
+    let level = read_level(side);
+    send(events, ServiceEvent::SoundLevel { side, level });
 }
 
-pub fn change_volume(events: &Sender<ServiceEvent>, percent: i32) {
+pub fn change_volume(events: &Sender<ServiceEvent>, side: SoundSide, percent: i32) {
     let direction = if percent < 0 { '-' } else { '+' };
-    change(
-        events,
-        &["set-volume", "--limit", "1.0", SPEAKERS, &format!("{}%{direction}", percent.abs())],
-    );
+    let step = format!("{}%{direction}", percent.abs());
+    change(events, side, &["set-volume", "--limit", "1.0", side.target(), &step]);
 }
 
-pub fn set_volume(events: &Sender<ServiceEvent>, percent: i32) {
-    change(events, &["set-volume", SPEAKERS, &format!("{}%", percent.clamp(0, MAX_PERCENT))]);
+pub fn set_volume(events: &Sender<ServiceEvent>, side: SoundSide, percent: i32) {
+    let percent = format!("{}%", percent.clamp(0, MAX_PERCENT));
+    change(events, side, &["set-volume", side.target(), &percent]);
 }
 
-pub fn toggle_mute(events: &Sender<ServiceEvent>) {
-    change(events, &["set-mute", SPEAKERS, "toggle"]);
+pub fn toggle_mute(events: &Sender<ServiceEvent>, side: SoundSide) {
+    change(events, side, &["set-mute", side.target(), "toggle"]);
 }
 
-pub fn toggle_microphone(events: &Sender<ServiceEvent>) {
-    let result = output_of("wpctl", &["set-mute", MICROPHONE, "toggle"]);
-    let state = result.and_then(|_| output_of("wpctl", &["get-volume", MICROPHONE]));
-    let message = match state.as_deref().map(parse) {
-        Ok(Some(Audio { is_muted: true, .. })) => "The microphone is off",
-        Ok(Some(_)) => "The microphone is on",
-        Ok(None) | Err(_) => "No microphone was found",
-    };
-    send(events, ServiceEvent::Failed(message.to_owned()));
+pub fn set_device(events: &Sender<ServiceEvent>, side: SoundSide, name: &str) {
+    if let Err(error) = output_of("pactl", &[&format!("set-default-{}", side.pulse_name()), name]) {
+        info!(error, "Could not change the sound device");
+        send(events, ServiceEvent::Failed("The sound device could not be changed.".to_owned()));
+    }
+    send(events, ServiceEvent::Sound(read()));
 }
 
-/// Follows volume changes made by other programs.
+/// Follows changes made by other programs.
 pub fn watch(tasks: mpsc::Sender<Task>) {
+    let is_waiting = Arc::new(AtomicBool::new(false));
     let refresh = move || {
-        tasks
-            .send(Box::new(|events| {
-                send(
-                    events,
-                    ServiceEvent::Audio {
-                        audio: read(),
-                        show_level: false,
-                    },
-                )
-            }))
-            .is_ok()
+        // Changes come in groups, so one waiting task is enough for all of them.
+        if is_waiting.swap(true, Ordering::AcqRel) {
+            return true;
+        }
+        let is_waiting = is_waiting.clone();
+        let task: Task = Box::new(move |events| {
+            is_waiting.store(false, Ordering::Release);
+            send(events, ServiceEvent::Sound(read()));
+        });
+        tasks.send(task).is_ok()
     };
     refresh();
     spawn("sound", move || {
@@ -115,8 +181,8 @@ pub fn watch(tasks: mpsc::Sender<Task>) {
             .flat_map(|output| BufReader::new(output).lines())
             .map_while(Result::ok);
         for line in lines {
-            let is_volume = line.contains("on sink #") || line.contains("on server");
-            if is_volume && !refresh() {
+            let is_level = ["on sink #", "on source #", "on server"].iter().any(|part| line.contains(part));
+            if is_level && !refresh() {
                 break;
             }
         }
@@ -146,5 +212,13 @@ mod tests {
             })
         );
         assert_eq!(parse("No such device"), None);
+    }
+
+    #[test]
+    fn lists_devices_without_monitors() {
+        let list = "Source #1\n\tName: a.monitor\n\tDescription: Monitor of A\nSource #2\n\tName: mic\n\tDescription: Headset\n";
+        let devices = parse_devices(list, "mic");
+        assert_eq!(devices.len(), 1);
+        assert!(devices[0].is_default && devices[0].label == "Headset");
     }
 }
