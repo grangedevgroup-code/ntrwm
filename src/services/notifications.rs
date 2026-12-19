@@ -90,7 +90,7 @@ impl Server {
     }
 
     fn get_server_information(&self) -> (&str, &str, &str, &str) {
-        ("95rwm", "95rwm", env!("CARGO_PKG_VERSION"), "1.2")
+        ("ntrwm", "ntrwm", env!("CARGO_PKG_VERSION"), "1.2")
     }
 }
 

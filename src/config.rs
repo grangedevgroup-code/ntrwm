@@ -7,7 +7,7 @@ use tracing::warn;
 
 use crate::ui::theme::ThemeKind;
 
-const FOLDER_NAME: &str = "95rwm";
+const FOLDER_NAME: &str = "ntrwm";
 const FILE_NAME: &str = "config.toml";
 const MIN_SCALE: f64 = 0.5;
 const MAX_SCALE: f64 = 4.0;

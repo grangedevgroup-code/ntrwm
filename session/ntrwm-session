@@ -1,0 +1,18 @@
+#!/bin/sh
+# Starts ntrwm from a login screen or a text console and keeps the log of the last two sessions.
+set -u
+
+export XDG_CURRENT_DESKTOP=ntrwm
+export XDG_SESSION_DESKTOP=ntrwm
+export XDG_SESSION_TYPE=wayland
+
+log_folder="${XDG_STATE_HOME:-$HOME/.local/state}/ntrwm"
+mkdir -p "$log_folder"
+if [ -f "$log_folder/session.log" ]; then
+    mv -f "$log_folder/session.log" "$log_folder/previous-session.log"
+fi
+
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+    exec dbus-run-session -- ntrwm --screens 2>"$log_folder/session.log"
+fi
+exec ntrwm --screens 2>"$log_folder/session.log"

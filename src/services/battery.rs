@@ -53,7 +53,7 @@ mod tests {
 
     #[test]
     fn ignores_batteries_of_other_devices() {
-        let folder = std::env::temp_dir().join(format!("95rwm-battery-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("ntrwm-battery-{}", std::process::id()));
         for (name, scope, capacity) in [("BAT0", "System", "80"), ("mouse", "Device", "5")] {
             fs::create_dir_all(folder.join(name)).unwrap();
             for (file, value) in [

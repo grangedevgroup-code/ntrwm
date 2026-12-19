@@ -1,5 +1,5 @@
 [package]
-name = "rwm95"
+name = "ntrwm"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
@@ -7,7 +7,7 @@ description = "A fast Wayland window manager with a classic 95 style desktop bui
 publish = false
 
 [[bin]]
-name = "rwm95"
+name = "ntrwm"
 path = "src/main.rs"
 
 [dependencies]

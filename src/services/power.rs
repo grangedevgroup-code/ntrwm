@@ -78,7 +78,7 @@ impl PowerBus {
     }
 
     fn delay_sleep(&self) {
-        let arguments = ("sleep", "95rwm", "Locks the screen first", "delay");
+        let arguments = ("sleep", "ntrwm", "Locks the screen first", "delay");
         let reply = self
             .system
             .call_method(Some(LOGIN_SERVICE), LOGIN_PATH, Some(LOGIN_MANAGER), "Inhibit", &arguments);

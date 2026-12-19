@@ -88,7 +88,7 @@ impl Rwm {
     fn run_power_command(&mut self, command: PowerCommand) {
         info!(?command, "Power command");
         if self.backend.is_nested() && command != PowerCommand::LogOut {
-            self.show_message("information", "95rwm", "This is only available when 95rwm runs on its own screen.");
+            self.show_message("information", "ntrwm", "This is only available when ntrwm runs on its own screen.");
             return;
         }
         match command {
@@ -155,14 +155,14 @@ impl Rwm {
     fn take_screenshot(&mut self) {
         if let Err(error) = self.save_screenshot() {
             error!(%error, "Could not take a screenshot");
-            self.notify("95rwm", format!("The screenshot could not be taken. {error}"));
+            self.notify("ntrwm", format!("The screenshot could not be taken. {error}"));
         }
     }
 
     pub fn notify(&mut self, title: &str, body: String) {
         let notification = Notification {
             id: OWN_NOTIFICATION_ID,
-            app: "95rwm".to_owned(),
+            app: "ntrwm".to_owned(),
             icon: String::new(),
             title: title.to_owned(),
             body,
@@ -191,7 +191,7 @@ impl Rwm {
                 pixels,
             } => self.wallpaper_loaded(output, path, size_px, &pixels),
             ServiceEvent::ScreenshotSaved(path) => self.notify("Screenshot saved", path.to_string_lossy().into_owned()),
-            ServiceEvent::Failed(message) => self.notify("95rwm", message),
+            ServiceEvent::Failed(message) => self.notify("ntrwm", message),
             ServiceEvent::SleepStarting => self.start_lock_program(),
             ServiceEvent::SleepEnded => {
                 self.clock_ticked();

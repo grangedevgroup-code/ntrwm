@@ -502,7 +502,7 @@ fn draw_level(canvas: &mut Canvas, painter: &Painter, model: &LevelModel, rect: 
         let banner = Rect::new(inner.loc, (BANNER_PX - 2, inner.size.h).into());
         canvas.fill(banner, palette.active_title);
         let text = Rect::new(banner.loc, (banner.size.w, banner.size.h - 8).into());
-        canvas.rising_text("95rwm", text, TextStyle::new(palette.active_title_text).bold());
+        canvas.rising_text("ntrwm", text, TextStyle::new(palette.active_title_text).bold());
     }
     for (index, row) in rows {
         draw_item(

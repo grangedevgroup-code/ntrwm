@@ -10,7 +10,7 @@ use std::{
 
 use crate::{config::config_folder, ui::icons::data_folders};
 
-const DESKTOP_NAME: &str = "95rwm";
+const DESKTOP_NAME: &str = "ntrwm";
 const TERMINALS: &[&str] = &[
     "foot",
     "alacritty",

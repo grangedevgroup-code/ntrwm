@@ -1,4 +1,4 @@
-# 95rwm
+# ntrwm
 
 A Wayland window manager written in Rust with a complete desktop built in. It looks like a mid-nineties PC, comes in a light and a dark theme, and needs no configuration.
 
@@ -12,14 +12,14 @@ On Arch Linux and distributions based on it:
 ./install.sh
 ```
 
-The installer adds the packages 95rwm needs, builds it and adds it to the login screen. Run it again to update, or with `--remove` to uninstall.
+The installer adds the packages ntrwm needs, builds it and adds it to the login screen. Run it again to update, or with `--remove` to uninstall.
 
 On other systems, install the libraries libdisplay-info, libinput, libxkbcommon, libseat, libudev, mesa (gbm and EGL) and wayland with their development files, and a current stable Rust. Then run `cargo build --release` and copy the files as the end of `install.sh` does.
 
 ## Try it in a window
 
 ```
-95rwm --nested
+ntrwm --nested
 ```
 
 ## What is included
@@ -53,9 +53,9 @@ On other systems, install the libraries libdisplay-info, libinput, libxkbcommon,
 
 ## Files
 
-Settings are in `~/.config/95rwm/config.toml`. The settings dialog writes the same file.
+Settings are in `~/.config/ntrwm/config.toml`. The settings dialog writes the same file.
 
-The log of the current session is in `~/.local/state/95rwm/session.log`. Set `RWM95_LOG=debug` for more detail.
+The log of the current session is in `~/.local/state/ntrwm/session.log`. Set `NTRWM_LOG=debug` for more detail.
 
 ## License
 

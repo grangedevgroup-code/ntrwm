@@ -162,13 +162,13 @@ impl Rwm {
 
     pub fn show_about(&mut self) {
         let text = format!(
-            "95rwm {}\nA Wayland window manager with a classic desktop built in.\nScreen: {}",
+            "ntrwm {}\nA Wayland window manager with a classic desktop built in.\nScreen: {}",
             env!("CARGO_PKG_VERSION"),
             self.active_output()
                 .and_then(|output| output.current_mode())
                 .map_or("none".to_owned(), mode_label)
         );
-        self.show_message("information", "About 95rwm", &text);
+        self.show_message("information", "About ntrwm", &text);
     }
 
     pub fn show_run_dialog(&mut self) {

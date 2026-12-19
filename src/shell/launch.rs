@@ -16,7 +16,7 @@ use crate::{
     ui::theme::ThemeKind,
 };
 
-const DESKTOP_NAME: &str = "95rwm";
+const DESKTOP_NAME: &str = "ntrwm";
 const MAX_RUN_HISTORY: usize = 20;
 const LOCK_PROGRAM: &str = "swaylock";
 /// Programs that ask for an administrator password, best match first.

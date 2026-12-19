@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=ntrwm
+Comment=A fast window manager with a complete desktop
+Exec=ntrwm-session
+TryExec=ntrwm
+Type=Application
+DesktopNames=ntrwm

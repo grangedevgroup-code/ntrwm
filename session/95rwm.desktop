@@ -1,7 +1,0 @@
-[Desktop Entry]
-Name=95rwm
-Comment=A fast window manager with a classic 95 style desktop
-Exec=95rwm-session
-TryExec=95rwm
-Type=Application
-DesktopNames=95rwm

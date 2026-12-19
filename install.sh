@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds 95rwm, installs it with everything it needs, and adds it to the login screen.
+# Builds ntrwm, installs it with everything it needs, and adds it to the login screen.
 # Run it again to update. Run it with --remove to uninstall.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
@@ -19,9 +19,9 @@ fail() {
 }
 
 remove() {
-    sudo rm -f /usr/local/bin/95rwm /usr/local/bin/95rwm-session \
-        /usr/share/wayland-sessions/95rwm.desktop /usr/share/xdg-desktop-portal/95rwm-portals.conf
-    echo "95rwm was removed. Your settings in ~/.config/95rwm and the installed packages were kept."
+    sudo rm -f /usr/local/bin/ntrwm /usr/local/bin/ntrwm-session \
+        /usr/share/wayland-sessions/ntrwm.desktop /usr/share/xdg-desktop-portal/ntrwm-portals.conf
+    echo "ntrwm was removed. Your settings in ~/.config/ntrwm and the installed packages were kept."
 }
 
 install_packages() {
@@ -64,13 +64,13 @@ command -v pacman >/dev/null || fail "This installer supports Arch Linux and dis
 
 install_packages
 cargo build --release --locked
-sudo install -Dm755 target/release/rwm95 /usr/local/bin/95rwm
-sudo install -Dm755 session/95rwm-session /usr/local/bin/95rwm-session
-sudo install -Dm644 session/95rwm.desktop /usr/share/wayland-sessions/95rwm.desktop
-sudo install -Dm644 session/95rwm-portals.conf /usr/share/xdg-desktop-portal/95rwm-portals.conf
+sudo install -Dm755 target/release/ntrwm /usr/local/bin/ntrwm
+sudo install -Dm755 session/ntrwm-session /usr/local/bin/ntrwm-session
+sudo install -Dm644 session/ntrwm.desktop /usr/share/wayland-sessions/ntrwm.desktop
+sudo install -Dm644 session/ntrwm-portals.conf /usr/share/xdg-desktop-portal/ntrwm-portals.conf
 start_services
 xdg-user-dirs-update
 
 echo
-echo "95rwm is installed. Log out and choose 95rwm on the login screen, or run 95rwm-session from a text console."
-echo "To try it in a window first, run 95rwm --nested."
+echo "ntrwm is installed. Log out and choose ntrwm on the login screen, or run ntrwm-session from a text console."
+echo "To try it in a window first, run ntrwm --nested."

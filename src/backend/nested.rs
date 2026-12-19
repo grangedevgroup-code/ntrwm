@@ -50,7 +50,7 @@ impl NestedBackend {
         let properties = PhysicalProperties {
             size: (0, 0).into(),
             subpixel: Subpixel::Unknown,
-            make: "95rwm".into(),
+            make: "ntrwm".into(),
             model: "Nested".into(),
             serial_number: String::new(),
         };

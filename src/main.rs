@@ -38,16 +38,16 @@ use crate::{
     state::Rwm,
 };
 
-const HELP: &str = "95rwm, a Wayland window manager with a classic desktop built in
+const HELP: &str = "ntrwm, a Wayland window manager with a classic desktop built in
 
-Usage: 95rwm [option]
+Usage: ntrwm [option]
 
   --nested    Run in a window of another desktop
   --screens   Run on the real screens, even if another desktop was found
   --version   Show the version
   --help      Show this text
 
-Without an option, 95rwm runs on the real screens when it is started from a login screen or a text console.";
+Without an option, ntrwm runs on the real screens when it is started from a login screen or a text console.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
@@ -61,7 +61,7 @@ fn main() -> ExitCode {
         Some("--nested") => Mode::Nested,
         Some("--screens") => Mode::Screens,
         Some("--version") => {
-            println!("95rwm {}", env!("CARGO_PKG_VERSION"));
+            println!("ntrwm {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
         Some("--help" | "-h") => {
@@ -69,11 +69,11 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Some(unknown) => {
-            eprintln!("95rwm does not know the option {unknown}.\n\n{HELP}");
+            eprintln!("ntrwm does not know the option {unknown}.\n\n{HELP}");
             return ExitCode::FAILURE;
         }
     };
-    let filter = EnvFilter::try_from_env("RWM95_LOG").unwrap_or_else(|_| EnvFilter::new("info,smithay=warn"));
+    let filter = EnvFilter::try_from_env("NTRWM_LOG").unwrap_or_else(|_| EnvFilter::new("info,smithay=warn"));
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
@@ -81,7 +81,7 @@ fn main() -> ExitCode {
     match run(mode) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            error!(%error, "95rwm could not start");
+            error!(%error, "ntrwm could not start");
             ExitCode::FAILURE
         }
     }
@@ -112,9 +112,9 @@ fn run(mode: Mode) -> Result<(), Box<dyn std::error::Error>> {
     state.start_clock();
     state.restart_idle_timer();
     state.start_xwayland();
-    info!(?mode, "95rwm is running");
+    info!(?mode, "ntrwm is running");
 
     event_loop.run(None, &mut state, Rwm::after_events)?;
-    info!("95rwm is closing");
+    info!("ntrwm is closing");
     Ok(())
 }
