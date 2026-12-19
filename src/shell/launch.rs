@@ -222,7 +222,7 @@ impl Rwm {
             "--font",
             "Liberation Sans",
         ]);
-        command.args(["--show-failed-attempts", "--ignore-empty-password"]);
+        command.args(["--indicator-idle-visible", "--show-failed-attempts", "--ignore-empty-password"]);
         if let Err(error) = self.start(command) {
             warn!(%error, "Could not lock the screen");
         }

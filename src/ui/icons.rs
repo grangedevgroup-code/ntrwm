@@ -60,7 +60,7 @@ const BUILT_IN: &[(&str, &[u8])] = built_in_icons![
     "arrow",
 ];
 
-const THEME_FOLDERS: &[&str] = &["hicolor", "Adwaita", "breeze", "Papirus"];
+const THEME_FOLDERS: &[&str] = &["hicolor", "Adwaita", "breeze", "Papirus", "AdwaitaLegacy"];
 const THEME_SIZES: &[&str] = &[
     "scalable", "48x48", "64x64", "128x128", "256x256", "32x32", "512x512", "24x24", "22x22", "16x16", "symbolic",
 ];

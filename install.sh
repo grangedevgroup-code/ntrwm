@@ -6,11 +6,11 @@ cd "$(dirname "$(readlink -f "$0")")"
 
 build_packages=(base-devel pkgconf rustup)
 desktop_packages=(
-    libinput libxkbcommon mesa pixman seatd systemd-libs wayland
+    libdisplay-info libinput libxkbcommon mesa pixman seatd systemd-libs wayland
     xorg-xwayland xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr xdg-user-dirs xdg-utils
     pipewire pipewire-pulse wireplumber libpulse networkmanager
     foot pcmanfm gvfs swaylock polkit-gnome
-    adwaita-cursors adwaita-icon-theme gsettings-desktop-schemas ttf-liberation
+    adwaita-cursors adwaita-icon-theme dconf gnome-themes-extra gsettings-desktop-schemas ttf-liberation
 )
 
 fail() {

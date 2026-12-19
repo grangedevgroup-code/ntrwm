@@ -359,13 +359,11 @@ impl<K> Dialog<K> {
         let Some(current) = self.model.focus else {
             return DialogEvent::None;
         };
-        let next = if forward { current + 1 } else { current.wrapping_sub(1) };
-        if !matches!(
-            self.model.controls.get(next).map(|control| &control.widget),
-            Some(Widget::Radio { .. })
-        ) {
-            return DialogEvent::None;
-        }
+        let is_radio = |index: &usize| matches!(self.widget(*index), Widget::Radio { .. });
+        let first = (0..current).rev().take_while(is_radio).last().unwrap_or(current);
+        let count = (first..self.model.controls.len()).take_while(is_radio).count();
+        let step = if forward { 1 } else { count - 1 };
+        let next = first + (current - first + step) % count;
         self.model.focus = Some(next);
         self.activate(next)
     }
@@ -769,6 +767,8 @@ mod tests {
         let mut dialog = dialog(vec![radio(true), radio(false), radio(false)]);
         assert_eq!(dialog.key_pressed(Keysym::Down, false), DialogEvent::Activated(1));
         assert_eq!([0, 1, 2].map(|index| dialog.is_on(index)), [false, true, false]);
+        dialog.key_pressed(Keysym::Up, false);
+        assert_eq!(dialog.key_pressed(Keysym::Up, false), DialogEvent::Activated(2));
     }
 
     #[test]

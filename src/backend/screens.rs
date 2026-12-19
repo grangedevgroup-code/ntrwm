@@ -184,7 +184,14 @@ impl ScreenBackend {
         for (id, path) in cards {
             state.card_added(id, &path);
         }
-        state.with_screens(|state, screens| screens.share_formats(state, primary_card));
+        let mut has_card = false;
+        state.with_screens(|state, screens| {
+            has_card = !screens.cards.is_empty();
+            screens.share_formats(state, primary_card);
+        });
+        if !has_card {
+            return Err("no graphics card could be used. The messages above say why".into());
+        }
         state.handle.insert_source(udev, |event, _, state| match event {
             UdevEvent::Added { device_id, path } => state.card_added(device_id, &path),
             UdevEvent::Changed { device_id } => state.card_changed(device_id),
@@ -625,11 +632,19 @@ impl ScreenBackend {
         // The display is created from an open card and dropped before it.
         let display = unsafe { EGLDisplay::new(gbm.clone())? };
         let device = EGLDevice::device_for_display(&display)?;
-        if device.is_software() {
-            return Err("the card has no hardware drawing".into());
-        }
-        let render_node = device.try_get_render_node().ok().flatten().unwrap_or(node);
+        let render_node = if device.is_software() {
+            if !self.cards.is_empty() {
+                return Err("the card has no hardware drawing".into());
+            }
+            warn!("This card has no hardware drawing, so the processor draws the desktop");
+            node.node_with_type(NodeType::Render).and_then(Result::ok).unwrap_or(node)
+        } else {
+            device.try_get_render_node().ok().flatten().unwrap_or(node)
+        };
         self.gpus.as_mut().add_node(render_node, gbm.clone())?;
+        if self.cards.is_empty() {
+            self.primary = render_node;
+        }
         Ok(render_node)
     }
 

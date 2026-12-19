@@ -14,7 +14,7 @@ On Arch Linux and distributions based on it:
 
 The installer adds the packages 95rwm needs, builds it and adds it to the login screen. Run it again to update, or with `--remove` to uninstall.
 
-On other systems, install the libraries libinput, libxkbcommon, libseat, libudev, mesa (gbm and EGL) and wayland with their development files, and a current stable Rust. Then run `cargo build --release` and copy the files as the end of `install.sh` does.
+On other systems, install the libraries libdisplay-info, libinput, libxkbcommon, libseat, libudev, mesa (gbm and EGL) and wayland with their development files, and a current stable Rust. Then run `cargo build --release` and copy the files as the end of `install.sh` does.
 
 ## Try it in a window
 
