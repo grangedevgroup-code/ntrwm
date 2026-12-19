@@ -11,13 +11,22 @@ name = "rwm95"
 path = "src/main.rs"
 
 [dependencies]
+fontdue = "0.9.5"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+libc = "0.2"
+resvg = { version = "0.51.0", default-features = false }
+rustix = { version = "1", features = ["pipe"] }
+serde = { version = "1.0.230", features = ["derive"] }
 smithay = { git = "https://github.com/Smithay/smithay", rev = "ac5991ed2ac4280bf2af99003f21279dc7a9275f", default-features = false, features = [
     "backend_drm", "backend_egl", "backend_gbm", "backend_libinput", "backend_session_libseat", "backend_udev", "backend_winit",
     "desktop", "renderer_gl", "renderer_multi", "use_system_lib", "wayland_frontend", "xwayland",
 ] }
 smithay-drm-extras = { git = "https://github.com/Smithay/smithay", rev = "ac5991ed2ac4280bf2af99003f21279dc7a9275f" }
+toml = "1.2.3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt"] }
+xcursor = "0.3.12"
+zbus = "5"
 
 [profile.release]
 lto = "fat"

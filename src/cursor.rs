@@ -1,0 +1,92 @@
+//! Pointer pictures from the installed cursor theme.
+
+use std::{collections::HashMap, env, fs};
+
+use smithay::{
+    backend::{allocator::Fourcc, renderer::element::memory::MemoryRenderBuffer},
+    input::pointer::{CursorIcon, CursorImageStatus},
+    utils::{Physical, Point, Transform},
+};
+use xcursor::{
+    CursorTheme,
+    parser::{Image, parse_xcursor},
+};
+
+use crate::ui::icons::{Bitmap, Icons};
+
+const DEFAULT_SIZE_PX: u32 = 24;
+
+#[derive(Clone)]
+pub struct CursorPicture {
+    pub buffer: MemoryRenderBuffer,
+    pub hotspot: Point<i32, Physical>,
+    /// The picture as bytes, kept for X11 which needs a copy.
+    pub image: Image,
+}
+
+pub struct Cursors {
+    pub status: CursorImageStatus,
+    /// Set while the pointer is over something the desktop draws.
+    pub desktop_icon: Option<CursorIcon>,
+    theme: CursorTheme,
+    size_px: u32,
+    pictures: HashMap<(CursorIcon, u32), CursorPicture>,
+}
+
+impl Cursors {
+    pub fn load() -> Self {
+        let name = env::var("XCURSOR_THEME").unwrap_or_else(|_| "default".to_owned());
+        let size = env::var("XCURSOR_SIZE").ok().and_then(|size| size.parse().ok());
+        Self {
+            status: CursorImageStatus::default_named(),
+            desktop_icon: None,
+            theme: CursorTheme::load(&name),
+            size_px: size.unwrap_or(DEFAULT_SIZE_PX),
+            pictures: HashMap::new(),
+        }
+    }
+
+    pub fn picture(&mut self, icon: CursorIcon, scale: f64, icons: &Icons) -> CursorPicture {
+        let size_px = (f64::from(self.size_px) * scale).round() as u32;
+        if let Some(picture) = self.pictures.get(&(icon, size_px)) {
+            return picture.clone();
+        }
+        let image = self.load_image(icon, size_px).unwrap_or_else(|| built_in_arrow(icons, size_px));
+        let size = (image.width as i32, image.height as i32);
+        let buffer = MemoryRenderBuffer::from_slice(&image.pixels_rgba, Fourcc::Abgr8888, size, 1, Transform::Normal, None);
+        let picture = CursorPicture {
+            buffer,
+            hotspot: (image.xhot as i32, image.yhot as i32).into(),
+            image,
+        };
+        self.pictures.insert((icon, size_px), picture.clone());
+        picture
+    }
+
+    fn load_image(&self, icon: CursorIcon, size_px: u32) -> Option<Image> {
+        let mut names = std::iter::once(icon.name())
+            .chain(icon.alt_names().iter().copied())
+            .chain(["default", "left_ptr"]);
+        let path = names.find_map(|name| self.theme.load_icon(name))?;
+        let images = parse_xcursor(&fs::read(path).ok()?)?;
+        images.into_iter().min_by_key(|image| image.size.abs_diff(size_px))
+    }
+}
+
+fn built_in_arrow(icons: &Icons, size_px: u32) -> Image {
+    let Bitmap { pixels, .. } = &*icons.built_in("arrow", size_px as i32);
+    let pixels_rgba = pixels
+        .iter()
+        .flat_map(|pixel| [(pixel >> 16) as u8, (pixel >> 8) as u8, *pixel as u8, (pixel >> 24) as u8])
+        .collect();
+    Image {
+        size: size_px,
+        width: size_px,
+        height: size_px,
+        xhot: 1,
+        yhot: 1,
+        delay: 0,
+        pixels_rgba,
+        pixels_argb: Vec::new(),
+    }
+}

@@ -1,0 +1,13 @@
+//! Drawing for everything the window manager shows itself.
+
+pub mod canvas;
+pub mod desktop;
+pub mod dialog;
+pub mod frame;
+pub mod icons;
+pub mod menu;
+pub mod overlays;
+pub mod panel;
+pub mod taskbar;
+pub mod text;
+pub mod theme;
