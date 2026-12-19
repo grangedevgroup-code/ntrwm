@@ -120,13 +120,28 @@ fn change(events: &Sender<ServiceEvent>, side: SoundSide, arguments: &[&str]) {
     send(events, ServiceEvent::SoundLevel { side, level });
 }
 
+/// Turns the sound back on, but never a muted microphone.
+fn unmute_speakers(side: SoundSide) {
+    if side == SoundSide::Speakers
+        && let Err(error) = output_of("wpctl", &["set-mute", side.target(), "0"])
+    {
+        info!(error, "Could not turn the sound on");
+    }
+}
+
 pub fn change_volume(events: &Sender<ServiceEvent>, side: SoundSide, percent: i32) {
+    if percent > 0 {
+        unmute_speakers(side);
+    }
     let direction = if percent < 0 { '-' } else { '+' };
     let step = format!("{}%{direction}", percent.abs());
     change(events, side, &["set-volume", "--limit", "1.0", side.target(), &step]);
 }
 
 pub fn set_volume(events: &Sender<ServiceEvent>, side: SoundSide, percent: i32) {
+    if percent > 0 {
+        unmute_speakers(side);
+    }
     let percent = format!("{}%", percent.clamp(0, MAX_PERCENT));
     change(events, side, &["set-volume", side.target(), &percent]);
 }

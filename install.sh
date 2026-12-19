@@ -112,7 +112,7 @@ install_icons() {
 }
 
 start_services() {
-    command -v systemctl >/dev/null || return 0
+    [ -d /run/systemd/system ] || return 0
     local service
     for service in bluetooth power-profiles-daemon tuned-ppd; do
         if systemctl cat "$service" >/dev/null 2>&1; then

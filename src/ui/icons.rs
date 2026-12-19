@@ -24,11 +24,12 @@ pub struct Bitmap {
 }
 
 impl Bitmap {
-    /// Returns the same shape in one color.
+    /// Returns the same shape in one color, with its strongest parts fully visible.
     fn in_color(&self, color: Color) -> Self {
+        let strongest = self.pixels.iter().map(|pixel| pixel >> 24).max().unwrap_or_default().max(1);
         let part = |value: u8, alpha: u32| u32::from(value) * alpha / 255;
         let paint = |pixel: &u32| {
-            let alpha = pixel >> 24;
+            let alpha = (pixel >> 24) * 255 / strongest;
             alpha << 24 | part(color.red(), alpha) << 16 | part(color.green(), alpha) << 8 | part(color.blue(), alpha)
         };
         Self {
