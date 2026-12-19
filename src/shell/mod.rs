@@ -5,6 +5,7 @@ pub mod dialogs;
 pub mod drag;
 pub mod files;
 pub mod flyout;
+pub mod gallery;
 pub mod launch;
 pub mod menus;
 pub mod notifications;
@@ -36,11 +37,13 @@ use crate::{
         dialog::Dialog,
         flyout::Flyout,
         frame::FramePart,
+        gallery::{Gallery, GalleryKind},
         level::LevelBar,
-        overlays::{Notification, Switcher, Tooltip},
+        overlays::{Notification, Tooltip},
         panel::Painter,
         start::StartMenu,
         taskbar::{TaskButton, Taskbar, TaskbarModel},
+        theme::Look,
     },
 };
 
@@ -77,7 +80,8 @@ pub struct Shell {
     pub taskbars: HashMap<String, Taskbar>,
     pub desktop: Desktop,
     pub tooltip: Tooltip,
-    pub switcher: Option<Switcher>,
+    /// Window pictures of Alt+Tab, Task View or a taskbar button.
+    pub gallery: Option<Gallery>,
     pub notifications: Vec<ShownNotification>,
     pub is_peeking: bool,
     /// Shows where a dragged window will go.
@@ -113,7 +117,7 @@ impl Shell {
             taskbars: HashMap::new(),
             desktop,
             tooltip: Tooltip::default(),
-            switcher: None,
+            gallery: None,
             notifications: Vec::new(),
             is_peeking: false,
             snap_outline: Vec::new(),
@@ -132,7 +136,18 @@ impl Shell {
 
     /// Returns whether a menu or panel is open that closes on the next click outside.
     pub fn has_popup(&self) -> bool {
-        self.menu.is_some() || self.start.is_some() || self.flyout.is_some()
+        self.menu.is_some() || self.start.is_some() || self.flyout.is_some() || self.has_gallery(GalleryKind::Overview)
+    }
+
+    pub fn has_gallery(&self, kind: GalleryKind) -> bool {
+        self.gallery.as_ref().is_some_and(|gallery| gallery.kind() == kind)
+    }
+
+    pub fn close_gallery(&mut self, kind: GalleryKind) {
+        if self.has_gallery(kind) {
+            self.gallery = None;
+            self.needs_update = true;
+        }
     }
 
     pub fn close_menu(&mut self) {
@@ -146,10 +161,10 @@ impl Shell {
         if self.menu.as_ref().is_some_and(|open| open.window == Some(id)) {
             self.close_menu();
         }
-        if let Some(switcher) = &mut self.switcher {
-            switcher.remove(id);
-            if switcher.is_empty() {
-                self.switcher = None;
+        if let Some(gallery) = &mut self.gallery {
+            gallery.remove(id);
+            if gallery.is_empty() {
+                self.gallery = None;
             }
         }
         self.pressed_task = self.pressed_task.filter(|pressed| *pressed != id);
@@ -208,6 +223,7 @@ impl Rwm {
         let Some((_, screen, scale)) = active_index.map(|index| &outputs[index]) else {
             return has_changed;
         };
+        let active_area = active.as_ref().map_or(*screen, |output| self.work_area(output));
         if let Some(open) = &mut self.shell.menu {
             has_changed |= open.menu.repaint(&painter);
         }
@@ -219,8 +235,8 @@ impl Rwm {
             dialog.set_active(self.shell.is_dialog_active && index + 1 == count);
             has_changed |= dialog.repaint(&painter, *scale);
         }
-        if let Some(switcher) = &mut self.shell.switcher {
-            has_changed |= switcher.repaint(&painter, *screen, *scale);
+        if let Some(gallery) = &mut self.shell.gallery {
+            has_changed |= gallery.repaint(&painter, *screen, active_area, *scale);
         }
         // Panels that were closed are no longer painted, so the screens are always drawn after an update that removed one.
         has_changed | self.shell_layout_changed()
@@ -232,7 +248,7 @@ impl Rwm {
             menu_levels: self.shell.menu.as_ref().map_or(0, |open| open.menu.panels().count()),
             dialogs: self.shell.dialogs.len(),
             notifications: self.shell.notifications.len(),
-            has_switcher: self.shell.switcher.is_some(),
+            gallery: self.shell.gallery.as_ref().map(Gallery::kind),
             has_tooltip: self.shell.tooltip.panel.rect().is_some(),
             has_level: self.shell.level.panel.rect().is_some(),
             has_start: self.shell.start.is_some(),
@@ -273,11 +289,22 @@ impl Rwm {
             tray: self.services.tray.iter().map(|item| item.picture.clone()).collect(),
             status: self.status_icons(),
             battery_percent,
+            bell: self.has_bell_button().then(|| self.bell_icon()),
+            notification_count: self.shell.notification_history.len(),
             time: clock::time_label(self.config.clock_24_hours),
             date: clock::short_date_label(),
             is_peeking: self.shell.is_peeking,
             pressed: self.shell.pressed_task,
         }
+    }
+
+    fn bell_icon(&self) -> &'static str {
+        if self.shell.is_quiet { "bell-off" } else { "bell" }
+    }
+
+    /// Returns whether the bell has its own button next to the clock.
+    fn has_bell_button(&self) -> bool {
+        matches!(self.theme().look, Look::Ten | Look::Eleven)
     }
 
     /// Returns the names of the built-in tray icons.
@@ -293,13 +320,15 @@ impl Rwm {
         }
         icons.push(services.network.icon());
         let speakers = services.sound.speakers;
-        icons.extend(speakers.map(|level| if level.is_muted { "volume-muted" } else { "volume" }));
+        icons.extend(speakers.map(|level| level.speaker_icon()));
         icons.extend(
             services
                 .battery
                 .map(|battery| if battery.is_charging { "battery-charging" } else { "battery" }),
         );
-        icons.push("bell");
+        if !self.has_bell_button() {
+            icons.push(self.bell_icon());
+        }
         icons
     }
 
@@ -360,7 +389,7 @@ struct ShellLayout {
     menu_levels: usize,
     dialogs: usize,
     notifications: usize,
-    has_switcher: bool,
+    gallery: Option<GalleryKind>,
     has_tooltip: bool,
     has_level: bool,
     has_start: bool,

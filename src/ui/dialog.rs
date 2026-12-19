@@ -8,9 +8,9 @@ use smithay::{
 use super::{
     canvas::{Align, Canvas, Edge, Rect, TextStyle, inset, scaled},
     frame::{ButtonState, FramePart, draw_cross, draw_title_button, title_layout},
-    panel::{Painter, Panel},
+    panel::{Painter, Panel, Surface},
     text::Weight,
-    theme::{Look, Theme, metrics},
+    theme::{Color, Look, Theme, metrics},
 };
 
 const CHECK_BOX_PX: i32 = 13;
@@ -153,7 +153,7 @@ impl<K> Dialog<K> {
             held: None,
             drag_offset: None,
             default_button,
-            panel: Panel::default(),
+            panel: Panel::new(Surface::Window),
         };
         dialog.model.focus = dialog.first_focus();
         dialog
@@ -535,6 +535,8 @@ fn draw_title(canvas: &mut Canvas, painter: &Painter, rect: Rect, model: &Dialog
     let is_classic = canvas.theme.look == Look::Classic;
     if is_classic {
         canvas.fill(layout.bar, background);
+    } else {
+        draw_dialog_frame(canvas, rect, background);
     }
     let icon = painter
         .icons
@@ -545,16 +547,32 @@ fn draw_title(canvas: &mut Canvas, painter: &Painter, rect: Rect, model: &Dialog
         (start, layout.bar.loc.y).into(),
         (layout.close.loc.x - start - 4, layout.bar.size.h).into(),
     );
-    let style = TextStyle::new(if is_classic { text } else { palette.face_text });
+    let style = TextStyle::new(text);
     canvas.text(&model.title, label, if is_classic { style.bold() } else { style });
     let state = ButtonState {
         is_pressed: model.pressed == Some(Part::Close),
         is_hovered: false,
         is_active: model.is_active,
     };
-    let color = if is_classic { text } else { palette.face_text };
-    let color = draw_title_button(canvas, layout.close, FramePart::Close, state, color);
+    let color = draw_title_button(canvas, layout.close, FramePart::Close, state, text);
     draw_cross(canvas, layout.close, i32::from(is_classic && state.is_pressed), color);
+}
+
+/// Colors the title bar and the borders of a dialog like those of a window.
+fn draw_dialog_frame(canvas: &mut Canvas, rect: Rect, color: Color) {
+    const WHITE: Color = Color(0xFFFFFF);
+    let (sizes, corner_px) = (canvas.metrics, canvas.metrics.window_corner_px);
+    canvas.round_fill(rect, corner_px, color);
+    if canvas.theme.look == Look::Seven {
+        let upper = Rect::new(rect.loc, (rect.size.w, sizes.title_bar_px / 2 + sizes.border_px).into());
+        canvas.gradient(upper, corner_px, (WHITE, 85), (WHITE, 25));
+    }
+    if canvas.theme.look != Look::Eleven {
+        let title = Point::from((sizes.border_px, sizes.border_px + sizes.title_bar_px));
+        let inner = (rect.size.w - 2 * sizes.border_px, rect.size.h - title.y - sizes.border_px);
+        canvas.fill(Rect::new(rect.loc + title, inner.into()), canvas.palette.face);
+    }
+    canvas.outline(rect, corner_px, canvas.palette.outline);
 }
 
 struct ControlLook {
@@ -573,32 +591,63 @@ fn draw_control(canvas: &mut Canvas, painter: &Painter, widget: &Widget, area: R
         }
         Widget::Button(label) => {
             let mut face = area;
-            if look.is_default {
+            let is_classic = canvas.theme.look == Look::Classic;
+            if look.is_default && is_classic {
                 canvas.fill(area, palette.edge_dark);
                 face = inset(area, 1);
             }
             canvas.panel(face, if look.is_pressed { Edge::Pressed } else { Edge::Raised });
+            let mut text = palette.face_text;
+            if look.is_default && canvas.theme.look == Look::Eleven {
+                canvas.round_fill(face, canvas.metrics.control_corner_px, palette.selection);
+                text = palette.selection_text;
+            } else if look.is_default && !is_classic {
+                canvas.outline(face, canvas.metrics.control_corner_px, palette.selection);
+            }
             let shift = i32::from(look.is_pressed);
             let text_area = Rect::new(area.loc + Point::from((shift, shift)), area.size);
-            canvas.text(label, text_area, TextStyle::new(palette.face_text).aligned(Align::Center));
-            if look.has_focus {
+            canvas.text(label, text_area, TextStyle::new(text).aligned(Align::Center));
+            if look.has_focus && (is_classic || !look.is_default) {
                 canvas.focus_rectangle(inset(area, 4), palette.face_text);
             }
         }
         Widget::Radio { label, is_on } => {
             let mark = mark_area(area);
-            draw_round_mark(canvas, mark);
-            if *is_on {
-                canvas.fill(inset(mark, 4), palette.field_text);
+            match canvas.theme.look {
+                Look::Classic => {
+                    draw_round_mark(canvas, mark);
+                    if *is_on {
+                        canvas.fill(inset(mark, 4), palette.field_text);
+                    }
+                }
+                _ => {
+                    const RADIUS_PX: i32 = CHECK_BOX_PX / 2;
+                    let edge = if *is_on { palette.selection } else { palette.disabled_text };
+                    canvas.round_fill(mark, RADIUS_PX, if *is_on { edge } else { palette.field });
+                    canvas.outline(mark, RADIUS_PX, edge);
+                    if *is_on {
+                        canvas.round_fill(inset(mark, 4), RADIUS_PX - 4, palette.selection_text);
+                    }
+                }
             }
             draw_mark_label(canvas, label, area, look.has_focus);
         }
         Widget::Check { label, is_on } => {
             let mark = mark_area(area);
-            canvas.fill(mark, palette.field);
-            canvas.edge(mark, Edge::Sunken);
+            let center = mark.loc + Point::from((CHECK_BOX_PX / 2, CHECK_BOX_PX / 2));
+            let is_colored = *is_on && matches!(canvas.theme.look, Look::Ten | Look::Eleven);
+            let corner_px = canvas.metrics.control_corner_px.min(3);
+            if is_colored {
+                canvas.round_fill(mark, corner_px, palette.selection);
+            } else if canvas.theme.look == Look::Classic {
+                canvas.fill(mark, palette.field);
+                canvas.edge(mark, Edge::Sunken);
+            } else {
+                canvas.round_fill(mark, corner_px, palette.field);
+                canvas.outline(mark, corner_px, palette.disabled_text);
+            }
             if *is_on {
-                canvas.check_mark(mark.loc + Point::from((CHECK_BOX_PX / 2, CHECK_BOX_PX / 2)), palette.field_text);
+                canvas.check_mark(center, if is_colored { palette.selection_text } else { palette.field_text });
             }
             draw_mark_label(canvas, label, area, look.has_focus);
         }
@@ -616,25 +665,26 @@ fn draw_control(canvas: &mut Canvas, painter: &Painter, widget: &Widget, area: R
             draw_text_field(canvas, &shown, *cursor, *is_all_selected, area, look.has_focus);
         }
         Widget::Choice { options, selected } => {
-            canvas.fill(area, palette.field);
-            canvas.edge(area, Edge::Sunken);
+            let is_classic = canvas.theme.look == Look::Classic;
+            draw_field_box(canvas, area, look.has_focus);
             let button_width = area.size.h - 4;
             let button = Rect::new(
                 (area.loc.x + area.size.w - button_width - 2, area.loc.y + 2).into(),
                 (button_width, area.size.h - 4).into(),
             );
-            canvas.panel(button, Edge::Raised);
-            canvas.arrow_vertical(
-                button.loc + Point::from((button_width / 2, button.size.h / 2)),
-                false,
-                palette.face_text,
-            );
+            let center = button.loc + Point::from((button_width / 2, button.size.h / 2));
+            if is_classic {
+                canvas.panel(button, Edge::Raised);
+                canvas.arrow_vertical(center, false, palette.face_text);
+            } else {
+                canvas.chevron(center, true, palette.field_text);
+            }
             let text = Rect::new(
                 area.loc + Point::from((3, 3)),
                 (area.size.w - button_width - 7, area.size.h - 6).into(),
             );
             let mut color = palette.field_text;
-            if look.has_focus {
+            if look.has_focus && is_classic {
                 canvas.fill(text, palette.selection);
                 color = palette.selection_text;
             }
@@ -643,14 +693,43 @@ fn draw_control(canvas: &mut Canvas, painter: &Painter, widget: &Widget, area: R
         }
         Widget::Group(label) => {
             let frame = Rect::new(area.loc + Point::from((0, 8)), (area.size.w, area.size.h - 8).into());
-            canvas.edge(frame, Edge::ThinSunken);
-            let inner = inset(frame, 1);
-            canvas.edge(inner, Edge::ThinRaised);
+            if canvas.theme.look == Look::Classic {
+                canvas.edge(frame, Edge::ThinSunken);
+                canvas.edge(inset(frame, 1), Edge::ThinRaised);
+            } else {
+                canvas.outline_faint(frame, canvas.metrics.control_corner_px, palette.outline, 130);
+            }
             let width = canvas.text_width(label, Weight::Regular);
             let text = Rect::new(area.loc + Point::from((9, 0)), (width + 6, 16).into());
             canvas.fill(text, palette.face);
             canvas.text(label, text, TextStyle::new(palette.face_text).aligned(Align::Center));
         }
+    }
+}
+
+/// Draws the empty box of a text field or a list of choices.
+fn draw_field_box(canvas: &mut Canvas, area: Rect, has_focus: bool) {
+    let palette = canvas.palette;
+    if canvas.theme.look == Look::Classic {
+        canvas.fill(area, palette.field);
+        canvas.edge(area, Edge::Sunken);
+        return;
+    }
+    let corner_px = canvas.metrics.control_corner_px;
+    canvas.round_fill(area, corner_px, palette.field);
+    let is_eleven = canvas.theme.look == Look::Eleven;
+    let edge = if has_focus && !is_eleven {
+        palette.selection
+    } else {
+        palette.outline
+    };
+    canvas.outline(area, corner_px, edge);
+    if has_focus && is_eleven {
+        let line = Rect::new(
+            area.loc + Point::from((corner_px / 2, area.size.h - 2)),
+            (area.size.w - corner_px, 2).into(),
+        );
+        canvas.fill(line, palette.selection);
     }
 }
 
@@ -712,8 +791,7 @@ fn draw_paragraph(canvas: &mut Canvas, text: &str, area: Rect) {
 
 fn draw_text_field(canvas: &mut Canvas, shown: &str, cursor: usize, is_all_selected: bool, area: Rect, has_focus: bool) {
     let palette = canvas.palette;
-    canvas.fill(area, palette.field);
-    canvas.edge(area, Edge::Sunken);
+    draw_field_box(canvas, area, has_focus);
     let room = area.size.w - 2 * FIELD_PADDING_PX;
     // Text that is too long scrolls so the cursor stays visible.
     let before_cursor: Vec<char> = shown.chars().take(cursor).collect();

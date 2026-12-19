@@ -3,8 +3,8 @@
 use smithay::{reexports::calloop::RegistrationToken, utils::Point};
 
 use super::{
-    canvas::{Align, Canvas, Edge, Rect, TextStyle, scaled},
-    panel::{Painter, Panel},
+    canvas::{Align, Canvas, Rect, TextStyle, scaled},
+    panel::{Painter, Panel, Surface},
     theme::metrics,
 };
 
@@ -20,11 +20,19 @@ pub struct Level {
     pub is_off: bool,
 }
 
-#[derive(Default)]
 pub struct LevelBar {
     pub panel: Panel<Level>,
     /// Hides the bar when it ends.
     pub timer: Option<RegistrationToken>,
+}
+
+impl Default for LevelBar {
+    fn default() -> Self {
+        Self {
+            panel: Panel::new(Surface::Flyout),
+            timer: None,
+        }
+    }
 }
 
 impl LevelBar {
@@ -36,7 +44,7 @@ impl LevelBar {
         );
         let rect = Rect::new(corner.into(), SIZE_PX.into());
         self.panel.show(painter, rect, scale, level, |canvas, level| {
-            canvas.panel(rect, Edge::RaisedWindow);
+            canvas.flyout_panel(rect);
             let icon = painter
                 .icons
                 .built_in(level.icon, scaled(metrics::MEDIUM_ICON_PX, canvas.scale), canvas.palette.face_text);

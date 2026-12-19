@@ -43,12 +43,22 @@ pub struct Wifi {
     pub is_active: bool,
 }
 
+impl Wifi {
+    pub fn icon(&self) -> &'static str {
+        match self.strength_percent {
+            60.. => "wifi",
+            30..60 => "wifi-good",
+            _ => "wifi-weak",
+        }
+    }
+}
+
 impl Network {
     pub fn icon(&self) -> &'static str {
-        let uses_wifi = self.wifi.iter().any(|wifi| wifi.is_active);
-        match (self.is_connected, uses_wifi) {
-            (true, true) => "wifi",
-            (true, false) => "network",
+        let active_wifi = self.wifi.iter().find(|wifi| wifi.is_active);
+        match (self.is_connected, active_wifi) {
+            (true, Some(wifi)) => wifi.icon(),
+            (true, None) => "network",
             (false, _) => "network-off",
         }
     }

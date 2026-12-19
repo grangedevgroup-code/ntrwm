@@ -245,6 +245,14 @@ pub fn parse_app(id: String, text: &str) -> Option<App> {
     })
 }
 
+/// Returns the web address of a desktop entry that is only a link.
+pub fn link_address(text: &str) -> Option<&str> {
+    let is_link = text.lines().any(|line| line.trim() == "Type=Link");
+    let address = text.lines().find_map(|line| line.trim().strip_prefix("URL="))?;
+    let is_web = address.starts_with("https://") || address.starts_with("http://");
+    (is_link && is_web).then_some(address)
+}
+
 fn localized<'a>(values: &HashMap<&str, &'a str>, key: &str) -> &'a str {
     let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
         .into_iter()

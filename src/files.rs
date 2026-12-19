@@ -5,7 +5,10 @@ use std::{
     fs, io,
     os::{
         fd::OwnedFd,
-        unix::ffi::{OsStrExt, OsStringExt},
+        unix::{
+            ffi::{OsStrExt, OsStringExt},
+            fs::symlink,
+        },
     },
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -13,6 +16,8 @@ use std::{
 
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, percent_encode};
 use rustix::fs::{CWD, RenameFlags, inotify, renameat_with};
+
+use crate::config::home_folder;
 
 /// Characters that stay readable in file addresses.
 const ADDRESS_CHARACTERS: &AsciiSet = &NON_ALPHANUMERIC.remove(b'/').remove(b'-').remove(b'_').remove(b'.').remove(b'~');
@@ -113,6 +118,31 @@ pub fn create_file(path: &Path) -> io::Result<()> {
     fs::File::create_new(path).map(|_| ())
 }
 
+/// Creates a link to something in a folder, named after what it leads to.
+pub fn create_shortcut(target: &str, folder: &Path) -> Result<(), String> {
+    let failed = |error: io::Error| format!("The shortcut could not be created. {error}");
+    if target.starts_with("https://") || target.starts_with("http://") {
+        let (_, rest) = target.split_once("://").unwrap_or_default();
+        let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        check_name(host)?;
+        if target.contains(char::is_control) {
+            return Err("The address has characters that are not allowed.".to_owned());
+        }
+        let path = free_path(folder, OsStr::new(&format!("{host}.desktop")));
+        let entry = format!("[Desktop Entry]\nType=Link\nName={host}\nURL={target}\nIcon=text-html\n");
+        return fs::write(path, entry).map_err(failed);
+    }
+    let target = match target.strip_prefix("~/") {
+        Some(rest) => home_folder().join(rest),
+        None => PathBuf::from(target),
+    };
+    if !target.is_absolute() || !target.exists() {
+        return Err("Type the full path of a file or folder that exists, or a web address.".to_owned());
+    }
+    let name = target.file_name().unwrap_or(OsStr::new("Computer"));
+    symlink(&target, free_path(folder, name)).map_err(failed)
+}
+
 /// Copies or moves files into a folder. Returns the first problem.
 pub fn paste(files: &CopiedFiles, folder: &Path) -> Result<(), String> {
     for source in &files.paths {
@@ -156,6 +186,33 @@ fn run(program: &str, options: &[&str], paths: &[&Path]) -> Result<(), String> {
     Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
 }
 
+/// Returns files that programs opened, newest first, from the list all desktops share.
+pub fn recent_files(count: usize) -> Vec<PathBuf> {
+    let list = fs::read_to_string(home_folder().join(".local/share/recently-used.xbel")).unwrap_or_default();
+    let mut files = parse_recent_files(&list);
+    files.retain(|path| path.is_file());
+    files.truncate(count);
+    files
+}
+
+fn parse_recent_files(list: &str) -> Vec<PathBuf> {
+    let attribute = |entry: &str, name: &str| {
+        let (_, rest) = entry.split_once(&format!("{name}=\""))?;
+        Some(rest.split_once('"')?.0.to_owned())
+    };
+    let mut files: Vec<(String, PathBuf)> = list
+        .split("<bookmark ")
+        .skip(1)
+        .filter_map(|entry| {
+            let address = attribute(entry, "href")?.replace("&amp;", "&").replace("&apos;", "'");
+            let path = path_from_address(&address)?;
+            Some((attribute(entry, "modified")?, path))
+        })
+        .collect();
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files.into_iter().map(|(_, path)| path).collect()
+}
+
 /// Returns the picture that fits a file.
 pub fn picture_for(path: &Path) -> &'static str {
     if path.is_dir() {
@@ -163,11 +220,47 @@ pub fn picture_for(path: &Path) -> &'static str {
     }
     let ending = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
     match ending.as_str() {
-        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "svg" | "tif" | "tiff" | "avif" | "heic" => "image",
+        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "tif" | "tiff" | "avif" | "heic" | "ico" => "image",
+        "svg" => "vector",
         "mp3" | "flac" | "ogg" | "opus" | "wav" | "m4a" | "aac" => "audio",
         "mp4" | "mkv" | "webm" | "avi" | "mov" | "m4v" => "video",
         "zip" | "tar" | "gz" | "xz" | "zst" | "bz2" | "7z" | "rar" | "deb" | "rpm" => "archive",
         "pdf" => "pdf",
+        "doc" | "docx" => "word",
+        "xls" | "xlsx" => "excel",
+        "ppt" | "pptx" => "powerpoint",
+        "odt" => "writer",
+        "ods" => "calc",
+        "odp" => "impress",
+        "odg" => "draw",
+        "rtf" => "rich-text",
+        "csv" | "tsv" => "table",
+        "tex" => "latex",
+        "md" => "markdown",
+        "htm" | "html" => "html",
+        "css" => "css",
+        "js" => "javascript",
+        "ts" => "typescript",
+        "json" | "ipynb" => "json",
+        "xml" => "xml",
+        "toml" | "yaml" | "yml" | "ini" | "conf" => "settings-file",
+        "sh" | "bash" | "bat" | "ps1" => "script",
+        "py" => "python",
+        "pl" => "perl",
+        "rb" => "ruby",
+        "lua" => "lua",
+        "php" => "php",
+        "sql" => "sql",
+        "c" | "h" => "c",
+        "cpp" | "cc" | "hpp" => "cpp",
+        "cs" => "csharp",
+        "java" => "java",
+        "kt" => "kotlin",
+        "rs" => "rust",
+        "go" => "go",
+        "ics" => "calendar",
+        "vcf" => "contact",
+        "m3u" | "m3u8" => "playlist",
         _ => "file",
     }
 }
@@ -181,6 +274,20 @@ pub fn file_type_for(picture: &str) -> &'static str {
         "video" => "video/",
         "archive" => "application/zip",
         "pdf" => "application/pdf",
+        "vector" => "image/svg+xml",
+        "word" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "excel" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "powerpoint" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "writer" => "application/vnd.oasis.opendocument.text",
+        "calc" => "application/vnd.oasis.opendocument.spreadsheet",
+        "impress" => "application/vnd.oasis.opendocument.presentation",
+        "draw" => "application/vnd.oasis.opendocument.graphics",
+        "rich-text" => "application/rtf",
+        "table" => "text/csv",
+        "html" => "text/html",
+        "calendar" => "text/calendar",
+        "contact" => "text/vcard",
+        "playlist" => "audio/",
         _ => "text/plain",
     }
 }
@@ -216,6 +323,31 @@ pub fn watch_folders(folders: &[PathBuf]) -> io::Result<OwnedFd> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortcuts_lead_to_files_and_web_addresses() {
+        let folder = test_folder("shortcuts");
+        let target = folder.join("target.txt");
+        fs::write(&target, "x").unwrap();
+        let links = folder.join("links");
+        fs::create_dir(&links).unwrap();
+        create_shortcut(&target.to_string_lossy(), &links).unwrap();
+        assert_eq!(fs::read_link(links.join("target.txt")).unwrap(), target);
+        create_shortcut("https://example.com/page?a=1", &links).unwrap();
+        let text = fs::read_to_string(links.join("example.com.desktop")).unwrap();
+        assert!(text.contains("URL=https://example.com/page?a=1"));
+        assert!(create_shortcut("https://example.com/\nExec=sh", &links).is_err());
+        assert!(create_shortcut("/no/such/file", &links).is_err());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn recent_files_are_listed_newest_first() {
+        let list = r#"<xbel><bookmark href="file:///a%20b.txt" added="1" modified="2026-01-01T00:00:00Z"/>
+            <bookmark href="https://example.com" modified="2026-05-01T00:00:00Z"/>
+            <bookmark href="file:///c&amp;d.txt" modified="2026-02-01T00:00:00Z"/></xbel>"#;
+        assert_eq!(parse_recent_files(list), [PathBuf::from("/c&d.txt"), PathBuf::from("/a b.txt")]);
+    }
 
     fn test_folder(name: &str) -> PathBuf {
         let folder = std::env::temp_dir().join(format!("ntrwm-{name}-{}", std::process::id()));

@@ -1,6 +1,6 @@
 //! Opens the Start menu and runs what the user chooses in it.
 
-use std::env;
+use std::{env, path::PathBuf};
 
 use smithay::{
     input::keyboard::Keysym,
@@ -11,6 +11,7 @@ use crate::{
     action::{Action, PinPlace, PowerCommand},
     apps::{App, AppList, Category},
     config::home_folder,
+    files::{picture_for, recent_files},
     input::MouseButton,
     state::Rwm,
     ui::{
@@ -32,6 +33,7 @@ const FIRST_PIN_CATEGORIES: [Category; 7] = [
     Category::Settings,
 ];
 const MAX_FIRST_PINS: usize = 12;
+const MAX_RECENT_FILES: usize = 6;
 
 fn start_app(app: &App) -> StartApp {
     StartApp {
@@ -61,7 +63,11 @@ fn first_start_pins(apps: &AppList) -> Vec<String> {
 }
 
 fn start_links(look: Look) -> Vec<StartLink> {
-    let link = |label, icon, action| StartLink { label, icon, action };
+    let link = |label: &str, icon, action| StartLink {
+        label: label.to_owned(),
+        icon,
+        action,
+    };
     let mut links = vec![
         link("Documents", "documents", Action::OpenPath(home_folder().join("Documents"))),
         link("Pictures", "pictures", Action::OpenPath(home_folder().join("Pictures"))),
@@ -74,6 +80,16 @@ fn start_links(look: Look) -> Vec<StartLink> {
     }
     links.push(link("Settings", "settings", Action::ShowSettings));
     links
+}
+
+/// Returns the files programs opened last.
+fn recent_links() -> Vec<StartLink> {
+    let link = |path: PathBuf| StartLink {
+        label: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        icon: picture_for(&path),
+        action: Action::OpenPath(path),
+    };
+    recent_files(MAX_RECENT_FILES).into_iter().map(link).collect()
 }
 
 impl Rwm {
@@ -102,6 +118,11 @@ impl Rwm {
         let scale = output.current_scale().fractional_scale();
         let side = self.shell.painter.taskbar_side;
         self.shell.start = Some(StartMenu::new(look, side, self.work_area(&output), scale, start_links(look), user));
+        if look == Look::Eleven
+            && let Some(start) = &mut self.shell.start
+        {
+            start.set_recent(recent_links());
+        }
         self.fill_start_menu();
         self.refresh_pointer_focus();
     }
@@ -216,6 +237,7 @@ impl Rwm {
         let action = match part {
             StartPart::App(_) | StartPart::Pin(_) => start.app(part).map(|app| Action::LaunchApp(app.id.clone())),
             StartPart::Link(index) => start.link(index).map(|link| link.action.clone()),
+            StartPart::Recent(index) => start.recent(index).map(|link| link.action.clone()),
             StartPart::User => Some(Action::OpenPath(home_folder())),
             StartPart::Power => {
                 if let Some(rect) = start.part_rect(part) {

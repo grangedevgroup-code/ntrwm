@@ -11,11 +11,11 @@ use super::{
     canvas::{Align, Rect, TextStyle, scaled},
     panel::{Painter, Panel},
     text::Weight,
-    theme::Color,
+    theme::{Color, Look},
 };
 use crate::{
     action::Action,
-    apps::parse_app,
+    apps::{link_address, parse_app},
     config::{DesktopSettings, home_folder},
     files::picture_for,
 };
@@ -37,6 +37,7 @@ struct IconModel {
     label: String,
     picture: IconPicture,
     is_selected: bool,
+    is_hovered: bool,
 }
 
 /// What a desktop icon stands for.
@@ -61,6 +62,11 @@ struct DesktopIcon {
     panel: Panel<IconModel>,
 }
 
+/// Color of the box around an icon that is in use.
+const SELECTED_CELL: Color = Color(0x7FBCEF);
+/// Where copies of a label are drawn in black behind it.
+const LABEL_SHADOW_PX: [(i32, i32); 3] = [(1, 1), (0, 1), (0, 2)];
+
 #[derive(Default)]
 pub struct Desktop {
     icon_px: i32,
@@ -76,6 +82,17 @@ pub fn trash_folder() -> PathBuf {
 }
 
 impl Desktop {
+    /// Lightens the icon under the pointer. Returns whether that changed.
+    pub fn hover(&mut self, position: Option<Point<f64, Logical>>) -> bool {
+        let mut has_changed = false;
+        for icon in &mut self.icons {
+            let is_hovered = position.is_some_and(|position| icon.rect.to_f64().contains(position));
+            has_changed |= icon.model.is_hovered != is_hovered;
+            icon.model.is_hovered = is_hovered;
+        }
+        has_changed
+    }
+
     /// Reads the desktop folder again.
     pub fn reload(&mut self, settings: &DesktopSettings) {
         let selected = self.selected().cloned();
@@ -103,6 +120,7 @@ impl Desktop {
             .into_iter()
             .map(|entry| DesktopIcon {
                 model: IconModel {
+                    is_hovered: false,
                     is_selected: selected.as_ref() == Some(&entry.target),
                     label: entry.label,
                     picture: entry.picture,
@@ -133,6 +151,13 @@ impl Desktop {
             icon.rect = rect;
             has_changed |= icon.panel.show(painter, rect, scale, icon.model.clone(), |canvas, model| {
                 let palette = canvas.palette;
+                let is_classic = canvas.theme.look == Look::Classic;
+                if !is_classic && (model.is_selected || model.is_hovered) {
+                    let corner_px = canvas.metrics.control_corner_px;
+                    let opacity = if model.is_selected { 90 } else { 45 };
+                    canvas.tint(rect, corner_px, SELECTED_CELL, opacity);
+                    canvas.outline_faint(rect, corner_px, SELECTED_CELL, opacity + 60);
+                }
                 let size_px = scaled(icon_px, canvas.scale);
                 let picture = match &model.picture {
                     IconPicture::BuiltIn(name) => painter.icons.built_in(name, size_px, canvas.palette.desktop_text),
@@ -149,17 +174,16 @@ impl Desktop {
                     let width = (canvas.text_width(line, Weight::Regular) + 4).min(cell_width - 2);
                     let corner = ((cell_width - width) / 2, icon_px + 9 + line_index as i32 * LINE_PX);
                     let label = Rect::new(rect.loc + Point::from(corner), (width, LINE_PX).into());
-                    if model.is_selected {
+                    let has_bar = model.is_selected && is_classic;
+                    if has_bar {
                         canvas.fill(label, palette.selection);
                     } else {
-                        let shadow = Rect::new(label.loc + Point::from((1, 1)), label.size);
-                        canvas.text(line, shadow, TextStyle::new(Color(0)).aligned(Align::Center));
+                        for offset in LABEL_SHADOW_PX {
+                            let shadow = Rect::new(label.loc + Point::from(offset), label.size);
+                            canvas.text(line, shadow, TextStyle::new(Color(0)).aligned(Align::Center));
+                        }
                     }
-                    let color = if model.is_selected {
-                        palette.selection_text
-                    } else {
-                        palette.desktop_text
-                    };
+                    let color = if has_bar { palette.selection_text } else { palette.desktop_text };
                     canvas.text(line, label, TextStyle::new(color).aligned(Align::Center));
                 }
             });
@@ -218,7 +242,18 @@ fn file_entry(path: &Path) -> Option<Entry> {
     let kind = IconKind::File(path.to_owned());
     if path.extension().is_some_and(|extension| extension == "desktop") {
         let id = path.to_string_lossy().into_owned();
-        let app = fs::read_to_string(path).ok().and_then(|text| parse_app(id, &text))?;
+        let text = fs::read_to_string(path).ok()?;
+        if let Some(address) = link_address(&text) {
+            return Some(Entry {
+                label: name.trim_end_matches(".desktop").to_owned(),
+                picture: IconPicture::BuiltIn("html"),
+                target: IconTarget {
+                    kind,
+                    action: Action::OpenPath(address.into()),
+                },
+            });
+        }
+        let app = parse_app(id, &text)?;
         return Some(Entry {
             label: app.name,
             picture: IconPicture::App(app.icon),

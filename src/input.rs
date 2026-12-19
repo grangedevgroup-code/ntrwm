@@ -35,6 +35,7 @@ use tracing::warn;
 
 use crate::{
     action::{Action, Direction, FileCommand, Page, PowerCommand, WindowCommand},
+    shell::gallery::gallery_entry,
     shell::{
         drag::Drag,
         flyout::HeldSlider,
@@ -43,7 +44,7 @@ use crate::{
     state::{Rwm, xkb_config},
     ui::{
         desktop::{IconKind, IconTarget},
-        overlays::{Switcher, SwitcherEntry},
+        gallery::{Gallery, GalleryKind},
         taskbar::TaskbarPart,
     },
 };
@@ -593,7 +594,7 @@ impl Rwm {
         if modifiers.alt && matches!(keysym, Keysym::Tab | Keysym::ISO_Left_Tab) {
             return Some(KeyUse::Switch { forward: !modifiers.shift });
         }
-        if self.shell.switcher.is_some() && keysym == Keysym::Escape {
+        if self.shell.has_gallery(GalleryKind::Switcher) && keysym == Keysym::Escape {
             return Some(KeyUse::Ignore);
         }
         let has_window = self.keyboard.current_focus().is_some();
@@ -610,7 +611,7 @@ impl Rwm {
             self.handle.insert_idle(|state| state.toggle_start_menu());
             return FilterResult::Forward;
         }
-        if self.shell.switcher.is_some() && !modifiers.alt {
+        if self.shell.has_gallery(GalleryKind::Switcher) && !modifiers.alt {
             self.handle.insert_idle(|state| state.use_key(KeyUse::FinishSwitch));
         }
         if was_used {
@@ -626,13 +627,14 @@ impl Rwm {
             KeyUse::Shortcut(action) => self.perform(action),
             KeyUse::Switch { forward } => self.switch_window(forward),
             KeyUse::FinishSwitch => {
-                let chosen = self.shell.switcher.take().and_then(|switcher| switcher.selected());
-                self.shell.needs_update = true;
+                let chosen = self.shell.gallery.as_ref().and_then(Gallery::selected);
+                self.shell.close_gallery(GalleryKind::Switcher);
                 if chosen.is_some() {
                     self.shell.is_dialog_active = false;
                     self.focus_window(chosen);
                 }
             }
+            KeyUse::Shell { key, .. } if self.shell.has_gallery(GalleryKind::Overview) => self.task_view_key_pressed(key),
             KeyUse::Shell { key, .. } if self.shell.menu.is_some() => self.menu_key_pressed(key),
             KeyUse::Shell { key, .. } if self.shell.start.is_some() => self.start_key_pressed(key),
             KeyUse::Shell { key, .. } if self.shell.flyout.is_some() => self.flyout_key_pressed(key),
@@ -642,18 +644,13 @@ impl Rwm {
 
     fn switch_window(&mut self, forward: bool) {
         self.shell.needs_update = true;
-        if let Some(switcher) = &mut self.shell.switcher {
-            switcher.step(forward);
-            return;
+        self.hide_hover();
+        if !self.shell.has_gallery(GalleryKind::Switcher) {
+            let entries: Vec<_> = self.windows.recent().map(gallery_entry).collect();
+            self.shell.gallery = (!entries.is_empty()).then(|| Gallery::new(GalleryKind::Switcher, entries));
         }
-        let entry = |managed: &crate::windows::ManagedWindow| SwitcherEntry {
-            window: managed.id,
-            title: managed.title.clone(),
-            icon: managed.icon.clone(),
-        };
-        let entries: Vec<_> = self.windows.recent().map(entry).collect();
-        if !entries.is_empty() {
-            self.shell.switcher = Some(Switcher::new(entries, forward));
+        if let Some(gallery) = &mut self.shell.gallery {
+            gallery.step(forward);
         }
     }
 
@@ -758,6 +755,7 @@ fn super_shortcut(key: Keysym) -> Option<Action> {
     }
     let action = match key {
         Keysym::d | Keysym::m => Action::ShowDesktop,
+        Keysym::Tab => Action::ToggleTaskView,
         Keysym::e => Action::OpenFiles,
         Keysym::r => Action::ShowRunDialog,
         Keysym::l => Action::Power(PowerCommand::Lock),

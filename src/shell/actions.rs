@@ -33,6 +33,7 @@ impl Rwm {
             Action::ShowShutDownDialog => self.show_shut_down_dialog(),
             Action::ShowAbout => self.show_about(),
             Action::ShowDesktop => self.toggle_show_desktop(),
+            Action::ToggleTaskView => self.toggle_task_view(),
             Action::CascadeWindows => self.cascade_windows(),
             Action::TileWindows => self.tile_windows(),
             Action::Window(id, command) => self.run_window_command(id, command),
@@ -204,6 +205,7 @@ impl Rwm {
         self.shell.painter.theme = theme;
         self.shell.painter.taskbar_side = side;
         self.shell.painter.icons.set_theme(theme.kind);
+        self.shell.painter.fonts.set_modern(theme.look != crate::ui::theme::Look::Classic);
         if had_other_colors {
             self.apply_theme_to_programs();
         }

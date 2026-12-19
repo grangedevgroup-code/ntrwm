@@ -54,6 +54,9 @@ pub enum FileCommand {
 pub enum NewItem {
     Folder,
     TextDocument,
+    /// A file of one of the built-in types, by its extension.
+    File(&'static str),
+    Shortcut,
     /// A copy of a file from the Templates folder.
     FromTemplate(PathBuf),
 }
@@ -61,6 +64,9 @@ pub enum NewItem {
 /// The pages of the panel above the tray.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
+    /// Tiles for the settings people change most.
+    Quick,
+    Calendar,
     Network,
     Bluetooth,
     Sound,
@@ -120,6 +126,7 @@ pub enum Action {
     ShowShutDownDialog,
     ShowAbout,
     ShowDesktop,
+    ToggleTaskView,
     CascadeWindows,
     TileWindows,
     Window(WindowId, WindowCommand),

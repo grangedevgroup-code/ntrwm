@@ -7,7 +7,7 @@ use smithay::utils::{Logical, Physical, Point, Rectangle, Size};
 use super::{
     icons::Bitmap,
     text::{Fonts, Weight},
-    theme::{Color, Look, Metrics, Palette, Theme, metrics},
+    theme::{Color, Look, Metrics, Palette, Theme},
 };
 
 pub type Rect = Rectangle<i32, Logical>;
@@ -49,6 +49,8 @@ pub struct TextStyle {
     pub color: Color,
     pub weight: Weight,
     pub align: Align,
+    /// Height of the letters, or None for the size of the look.
+    pub size_px: Option<f32>,
 }
 
 impl TextStyle {
@@ -57,12 +59,27 @@ impl TextStyle {
             color,
             weight: Weight::Regular,
             align: Align::Left,
+            size_px: None,
         }
     }
 
     pub fn bold(self) -> Self {
         Self {
             weight: Weight::Bold,
+            ..self
+        }
+    }
+
+    pub fn light(self) -> Self {
+        Self {
+            weight: Weight::Light,
+            ..self
+        }
+    }
+
+    pub fn sized(self, size_px: f32) -> Self {
+        Self {
+            size_px: Some(size_px),
             ..self
         }
     }
@@ -119,7 +136,7 @@ impl Canvas {
     }
 
     pub fn font_px(&self) -> f32 {
-        (f64::from(metrics::FONT_PX) * self.scale).round() as f32
+        (f64::from(self.metrics.font_px) * self.scale).round() as f32
     }
 
     /// Returns the width of text in logical pixels.
@@ -188,18 +205,101 @@ impl Canvas {
         }
         match edge {
             Edge::RaisedWindow => self.round_fill(rect, self.metrics.menu_corner_px, palette.face),
-            Edge::Pressed => self.round_fill(rect, self.metrics.control_corner_px, palette.hover),
-            _ => self.button_face(rect),
+            Edge::Pressed => self.button_face(rect, true),
+            _ => self.button_face(rect, false),
         }
         self.flat_edge(rect, edge);
     }
 
-    fn button_face(&mut self, rect: Rect) {
-        let (color, corner_px) = (self.palette.button, self.metrics.control_corner_px);
+    fn button_face(&mut self, rect: Rect, is_lit: bool) {
+        let corner_px = self.metrics.control_corner_px;
+        let color = if is_lit { self.palette.hover } else { self.palette.button };
         self.round_fill(rect, corner_px, color);
         if self.theme.look == Look::Seven {
-            let upper = Rect::new(rect.loc, (rect.size.w, rect.size.h / 2).into());
-            self.tint(upper, corner_px, WHITE, SHINE_OPACITY);
+            self.gloss(rect, corner_px, SHINE_OPACITY);
+        }
+    }
+
+    /// Lightens the upper half of a glass button.
+    pub fn gloss(&mut self, rect: Rect, corner_px: i32, opacity: u8) {
+        let upper = Rect::new(rect.loc, (rect.size.w, rect.size.h / 2).into());
+        self.tint(upper, corner_px, WHITE, opacity);
+    }
+
+    /// Draws the background of a menu.
+    pub fn menu_panel(&mut self, rect: Rect) {
+        if self.theme.look == Look::Classic {
+            self.panel(rect, Edge::RaisedWindow);
+            return;
+        }
+        let (palette, corner_px) = (self.palette, self.metrics.menu_corner_px);
+        self.tint(rect, corner_px, palette.menu, self.metrics.menu_opacity);
+        self.outline(rect, corner_px, palette.menu_outline);
+    }
+
+    /// Draws the background of a panel above the taskbar. The glass of the Windows 7 look only shows around it.
+    pub fn flyout_panel(&mut self, rect: Rect) {
+        const GLASS_PX: i32 = 5;
+        self.glass_panel(rect);
+        if self.theme.look == Look::Seven {
+            let inner = inset(rect, GLASS_PX);
+            self.fill(inner, self.palette.face);
+            self.outline(inner, 0, self.palette.outline);
+        }
+    }
+
+    /// Draws a see-through panel above the taskbar.
+    pub fn glass_panel(&mut self, rect: Rect) {
+        if self.theme.look == Look::Classic {
+            self.panel(rect, Edge::RaisedWindow);
+            return;
+        }
+        let (palette, corner_px) = (self.palette, self.metrics.menu_corner_px);
+        self.tint(rect, corner_px, palette.flyout, self.metrics.flyout_opacity);
+        self.outline(rect, corner_px, palette.flyout_outline);
+    }
+
+    /// Blends one color into another from the top of a rectangle to its bottom.
+    pub fn gradient(&mut self, rect: Rect, corner_px: i32, (top, top_opacity): (Color, u8), (bottom, bottom_opacity): (Color, u8)) {
+        let area = self.to_pixels(rect);
+        let radius = scaled(corner_px, self.scale);
+        for y in 0..area.size.h {
+            let part = y as f32 / (area.size.h - 1).max(1) as f32;
+            let mix = |from: u8, to: u8| (f32::from(from) + (f32::from(to) - f32::from(from)) * part).round() as u8;
+            let color = Color(
+                u32::from(mix(top.red(), bottom.red())) << 16
+                    | u32::from(mix(top.green(), bottom.green())) << 8
+                    | u32::from(mix(top.blue(), bottom.blue())),
+            );
+            let opacity = f32::from(mix(top_opacity, bottom_opacity));
+            for x in 0..area.size.w {
+                let coverage = corner_coverage((x, y), (area.size.w, area.size.h), radius) * opacity;
+                self.blend(area.loc.x + x, area.loc.y + y, color, coverage.round() as u32);
+            }
+        }
+    }
+
+    /// Draws a smooth line. Positions and thickness are logical pixels.
+    pub fn line(&mut self, from: (f64, f64), to: (f64, f64), thickness: f64, color: Color) {
+        let place = |(x, y): (f64, f64)| {
+            (
+                (x - f64::from(self.origin.x)) * self.scale,
+                (y - f64::from(self.origin.y)) * self.scale,
+            )
+        };
+        let ((x1, y1), (x2, y2)) = (place(from), place(to));
+        let reach = (thickness * self.scale).max(1.0) / 2.0;
+        let (dx, dy) = (x2 - x1, y2 - y1);
+        let squared_length = (dx * dx + dy * dy).max(f64::EPSILON);
+        let range = |a: f64, b: f64| ((a.min(b) - reach - 1.0).floor() as i32)..=((a.max(b) + reach + 1.0).ceil() as i32);
+        for y in range(y1, y2) {
+            for x in range(x1, x2) {
+                let (px, py) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+                let along = (((px - x1) * dx + (py - y1) * dy) / squared_length).clamp(0.0, 1.0);
+                let distance = (px - x1 - along * dx).hypot(py - y1 - along * dy);
+                let coverage = (reach - distance + 0.5).clamp(0.0, 1.0) * f64::from(FULL_COVERAGE);
+                self.blend(x, y, color, coverage.round() as u32);
+            }
         }
     }
 
@@ -221,6 +321,20 @@ impl Canvas {
 
     /// Draws a hairline just inside a rectangle with round corners.
     pub fn outline(&mut self, rect: Rect, corner_px: i32, color: Color) {
+        self.outline_faint(rect, corner_px, color, u8::MAX);
+    }
+
+    /// Draws the sides and the round lower corners of a group that hangs from the top edge.
+    pub fn lower_corners_outline(&mut self, rect: Rect, corner_px: i32, color: Color) {
+        let taller = Rect::new(
+            rect.loc - Point::from((0, 2 * corner_px)),
+            (rect.size.w, rect.size.h + 2 * corner_px).into(),
+        );
+        self.outline(taller, corner_px, color);
+    }
+
+    /// Draws a see-through hairline just inside a rectangle with round corners.
+    pub fn outline_faint(&mut self, rect: Rect, corner_px: i32, color: Color, opacity: u8) {
         let area = self.to_pixels(rect);
         let (line, radius) = (self.line_px(), scaled(corner_px, self.scale));
         let (width, height) = (area.size.w, area.size.h);
@@ -238,7 +352,7 @@ impl Canvas {
                 } else {
                     0.0
                 };
-                let coverage = (outer - inner).max(0.0) * FULL_COVERAGE as f32;
+                let coverage = (outer - inner).max(0.0) * f32::from(opacity);
                 self.blend(area.loc.x + x, area.loc.y + y, color, coverage.round() as u32);
             }
         }
@@ -250,11 +364,11 @@ impl Canvas {
         self.tint(rect, 0, color, opacity);
     }
 
-    /// Makes the pixels outside the round upper corners of a window see-through.
-    pub fn cut_upper_corners(&mut self, window: Rect, corner_px: i32) {
+    /// Makes the pixels outside the round corners of a window see-through.
+    pub fn cut_corners(&mut self, window: Rect, corner_px: i32) {
         let area = self.to_pixels(window);
         let radius = scaled(corner_px, self.scale);
-        for y in 0..radius {
+        for y in (0..radius).chain(area.size.h - radius..area.size.h) {
             for x in (0..radius).chain(area.size.w - radius..area.size.w) {
                 let coverage = corner_coverage((x, y), (area.size.w, area.size.h), radius);
                 self.fade(area.loc.x + x, area.loc.y + y, coverage);
@@ -295,6 +409,10 @@ impl Canvas {
 
     /// Draws a dotted rectangle around the control the keyboard acts on.
     pub fn focus_rectangle(&mut self, rect: Rect, color: Color) {
+        if self.theme.look != Look::Classic {
+            self.outline_faint(rect, self.metrics.control_corner_px, color, 150);
+            return;
+        }
         let dots = |length: i32| (0..length).step_by(2);
         for offset in dots(rect.size.w) {
             self.fill(Rect::new((rect.loc.x + offset, rect.loc.y).into(), (1, 1).into()), color);
@@ -315,7 +433,10 @@ impl Canvas {
     /// Draws one line of text centered vertically, shortened when it does not fit.
     pub fn text(&mut self, text: &str, rect: Rect, style: TextStyle) {
         let area = self.to_pixels(rect);
-        let font_px = self.font_px();
+        let font_px = match style.size_px {
+            Some(size_px) => (size_px * self.scale as f32).round(),
+            None => self.font_px(),
+        };
         let fonts = self.fonts.clone();
         let fitted = fonts.fit(text, style.weight, font_px, area.size.w as f32);
         let width = fonts.width(&fitted, style.weight, font_px) as i32;
@@ -338,6 +459,28 @@ impl Canvas {
             }
             pen_x += glyph.metrics.advance_width.round() as i32;
         }
+    }
+
+    /// Draws text with a soft glow around it so it can be read on glass.
+    pub fn glowing_text(&mut self, text: &str, rect: Rect, style: TextStyle, glow: Color) {
+        const REACH_PX: i32 = 3;
+        const GLOW_OPACITY: f32 = 0.16;
+        let mut layer = Canvas::new(rect, self.scale, self.fonts.clone(), self.theme);
+        layer.text(text, rect, TextStyle { color: glow, ..style });
+        let area = self.to_pixels(rect);
+        let reach = scaled(REACH_PX, self.scale);
+        for (dx, dy) in (-reach..=reach).flat_map(|dx| (-reach..=reach).map(move |dy| (dx, dy))) {
+            if dx * dx + dy * dy > reach * reach {
+                continue;
+            }
+            let lit = layer.pixels.iter().enumerate().filter(|(_, pixel)| **pixel >> 24 > 0);
+            for (index, pixel) in lit {
+                let (x, y) = (index as i32 % layer.size.w, index as i32 / layer.size.w);
+                let coverage = (*pixel >> 24) as f32 * GLOW_OPACITY;
+                self.blend(area.loc.x + x + dx, area.loc.y + y + dy, glow, coverage as u32);
+            }
+        }
+        self.text(text, rect, style);
     }
 
     /// Draws text with the raised shadow used for unavailable items.
@@ -381,6 +524,28 @@ impl Canvas {
         }
     }
 
+    /// Draws a thin arrow head around a point. The size is half of its width.
+    pub fn chevron(&mut self, center: Point<i32, Logical>, points_down: bool, color: Color) {
+        const HALF_PX: f64 = 3.5;
+        const THICKNESS_PX: f64 = 1.1;
+        let (x, y) = (f64::from(center.x), f64::from(center.y));
+        let (first, tip, last) = if points_down {
+            (
+                (x - HALF_PX, y - HALF_PX / 2.0),
+                (x, y + HALF_PX / 2.0),
+                (x + HALF_PX, y - HALF_PX / 2.0),
+            )
+        } else {
+            (
+                (x - HALF_PX / 2.0, y - HALF_PX),
+                (x + HALF_PX / 2.0, y),
+                (x - HALF_PX / 2.0, y + HALF_PX),
+            )
+        };
+        self.line(first, tip, THICKNESS_PX, color);
+        self.line(tip, last, THICKNESS_PX, color);
+    }
+
     /// Draws a small solid triangle that points up or down.
     pub fn arrow_vertical(&mut self, center: Point<i32, Logical>, points_up: bool, color: Color) {
         for row in 0..4 {
@@ -391,6 +556,12 @@ impl Canvas {
 
     /// Draws the mark used by check boxes and checked menu items.
     pub fn check_mark(&mut self, center: Point<i32, Logical>, color: Color) {
+        if self.theme.look != Look::Classic {
+            let (x, y) = (f64::from(center.x), f64::from(center.y));
+            self.line((x - 4.0, y), (x - 1.2, y + 2.8), 1.4, color);
+            self.line((x - 1.2, y + 2.8), (x + 4.2, y - 3.0), 1.4, color);
+            return;
+        }
         const HEIGHTS: [i32; 7] = [0, 1, 2, 1, 0, -1, -2];
         for (column, height) in HEIGHTS.into_iter().enumerate() {
             self.fill(

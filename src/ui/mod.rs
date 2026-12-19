@@ -5,6 +5,7 @@ pub mod desktop;
 pub mod dialog;
 pub mod flyout;
 pub mod frame;
+pub mod gallery;
 pub mod icons;
 pub mod level;
 pub mod menu;

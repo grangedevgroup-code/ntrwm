@@ -3,9 +3,9 @@
 use smithay::utils::{Logical, Point};
 
 use super::{
-    canvas::{Align, Canvas, Edge, Rect, TextStyle, inset, scaled},
+    canvas::{Align, Canvas, Rect, TextStyle, inset, scaled},
     menu::keep_inside,
-    panel::{Painter, Panel},
+    panel::{Painter, Panel, Surface},
     taskbar::TaskbarSide,
     theme::{Color, Look, metrics},
 };
@@ -17,6 +17,8 @@ const RAIL_PX: i32 = 48;
 const FIELD_PX: i32 = 32;
 const TILE_GAP_PX: i32 = 4;
 const PADDING_PX: i32 = 12;
+/// Height of the letters in the heading of the full-screen menu.
+const EIGHT_HEADING_PX: f32 = 38.0;
 /// Colors of the tiles in the look that gives each one its own.
 const TILE_COLORS: [Color; 6] = [
     Color(0x2672EC),
@@ -36,7 +38,7 @@ pub struct StartApp {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct StartLink {
-    pub label: &'static str,
+    pub label: String,
     pub icon: &'static str,
     pub action: Action,
 }
@@ -52,6 +54,8 @@ pub enum StartPart {
     App(usize),
     Pin(usize),
     Link(usize),
+    /// A file that was used lately.
+    Recent(usize),
     User,
     Power,
     AllApps,
@@ -62,6 +66,7 @@ pub struct StartModel {
     entries: Vec<Entry>,
     pins: Vec<StartApp>,
     links: Vec<StartLink>,
+    recent: Vec<StartLink>,
     user: String,
     pub search: String,
     pub shows_all: bool,
@@ -87,6 +92,10 @@ struct Layout {
     list: Rect,
     field: Rect,
     heading: Rect,
+    /// Heading of the recent files.
+    recent_heading: Rect,
+    /// Picture of the user above the links.
+    picture: Rect,
 }
 
 /// Where a part is relative to another one.
@@ -105,6 +114,7 @@ impl StartMenu {
                 entries: Vec::new(),
                 pins: Vec::new(),
                 links,
+                recent: Vec::new(),
                 user,
                 search: String::new(),
                 shows_all: false,
@@ -112,7 +122,7 @@ impl StartMenu {
                 hovered: None,
             },
             layout: Layout::default(),
-            panel: Panel::default(),
+            panel: Panel::new(Surface::Flyout),
             look,
             side,
             area,
@@ -139,6 +149,14 @@ impl StartMenu {
         self.model.first = 0;
         self.arrange();
         self.model.hovered = is_searching.then(|| self.first_app()).flatten();
+    }
+
+    pub fn set_recent(&mut self, recent: Vec<StartLink>) {
+        self.model.recent = recent;
+    }
+
+    pub fn recent(&self, index: usize) -> Option<&StartLink> {
+        self.model.recent.get(index)
     }
 
     pub fn search(&self) -> &str {
@@ -317,6 +335,26 @@ impl StartMenu {
         }
     }
 
+    /// Places recent files in two columns under the pinned programs.
+    fn place_recent(&self, layout: &mut Layout, body: Rect, top: i32) {
+        const CELL_PX: i32 = 48;
+        const HEADING_PX: i32 = 30;
+        let bottom = body.loc.y + body.size.h;
+        if self.model.recent.is_empty() || top + HEADING_PX + CELL_PX > bottom {
+            return;
+        }
+        layout.recent_heading = Rect::new((body.loc.x + 8, top).into(), (200, HEADING_PX).into());
+        let width = body.size.w / 2;
+        for index in 0..self.model.recent.len() as i32 {
+            let corner = Point::from((body.loc.x + index % 2 * width, top + HEADING_PX + 4 + index / 2 * CELL_PX));
+            if corner.y + CELL_PX > bottom {
+                break;
+            }
+            let cell = Rect::new(corner, (width - TILE_GAP_PX, CELL_PX - TILE_GAP_PX).into());
+            layout.parts.push((cell, StartPart::Recent(index as usize)));
+        }
+    }
+
     fn ten_layout(&self) -> Layout {
         const LIST_PX: i32 = 264;
         const TILE_PX: i32 = 100;
@@ -347,7 +385,8 @@ impl StartMenu {
     fn seven_layout(&self) -> Layout {
         const LEFT_PX: i32 = 260;
         const RIGHT_PX: i32 = 160;
-        let rect = self.corner_rect(LEFT_PX + RIGHT_PX, 520);
+        const USER_PICTURE_PX: i32 = 64;
+        let rect = self.corner_rect(LEFT_PX + RIGHT_PX, 540);
         let mut layout = Layout { rect, ..Layout::default() };
         let bottom = rect.loc.y + rect.size.h;
         let left = Rect::new(rect.loc + Point::from((8, 8)), (LEFT_PX - 12, rect.size.h - 96).into());
@@ -368,7 +407,16 @@ impl StartMenu {
         layout.parts.push((button, StartPart::AllApps));
         layout.field = Rect::new((left.loc.x + 4, bottom - 46).into(), (left.size.w - 8, FIELD_PX).into());
         let right = rect.loc.x + LEFT_PX + 4;
-        let row = |index: i32| Rect::new((right, rect.loc.y + 12 + index * 36).into(), (RIGHT_PX - 12, 34).into());
+        let row = |index: i32| {
+            Rect::new(
+                (right, rect.loc.y + USER_PICTURE_PX + 16 + index * 36).into(),
+                (RIGHT_PX - 12, 34).into(),
+            )
+        };
+        layout.picture = Rect::new(
+            (right + (RIGHT_PX - 12 - USER_PICTURE_PX) / 2, rect.loc.y + 10).into(),
+            (USER_PICTURE_PX, USER_PICTURE_PX).into(),
+        );
         layout.parts.push((row(0), StartPart::User));
         for index in 0..self.model.links.len() {
             layout.parts.push((row(index as i32 + 1), StartPart::Link(index)));
@@ -460,6 +508,9 @@ impl StartMenu {
             self.place_list(&mut layout, body, 40);
         } else {
             self.place_pins(&mut layout, body, COLUMNS, CELL);
+            let rows = (self.model.pins.len() as i32 + COLUMNS - 1) / COLUMNS;
+            let top = body.loc.y + rows * (CELL.1 + TILE_GAP_PX) + PADDING_PX;
+            self.place_recent(&mut layout, body, top);
         }
         let footer = rect.loc.y + height - FOOTER_PX + 10;
         layout
@@ -477,6 +528,9 @@ impl StartMenu {
             draw_background(canvas, look, layout);
             draw_field(canvas, painter, layout.field, &model.search);
             draw_heading(canvas, look, layout, model);
+            if layout.picture.size.w > 0 {
+                draw_user_picture(canvas, painter, layout.picture);
+            }
             for (rect, letter) in &layout.headers {
                 let label = Rect::new(rect.loc + Point::from((16, 0)), (rect.size.w - 16, rect.size.h).into());
                 canvas.text(&letter.to_string(), label, TextStyle::new(canvas.palette.disabled_text).bold());
@@ -508,9 +562,7 @@ fn draw_background(canvas: &mut Canvas, look: Look, layout: &Layout) {
     match look {
         Look::Eight => canvas.fill(layout.rect, EIGHT_BACKGROUND),
         Look::Seven => {
-            let opacity = canvas.metrics.glass_opacity;
-            canvas.tint(layout.rect, canvas.metrics.window_corner_px, palette.taskbar, opacity.max(235));
-            canvas.outline(layout.rect, canvas.metrics.window_corner_px, palette.outline);
+            canvas.glass_panel(layout.rect);
             let left = Rect::new(
                 layout.rect.loc + Point::from((6, 6)),
                 (layout.list.size.w + 4, layout.rect.size.h - 12).into(),
@@ -518,22 +570,37 @@ fn draw_background(canvas: &mut Canvas, look: Look, layout: &Layout) {
             canvas.round_fill(left, 3, palette.face);
             canvas.outline(left, 3, palette.outline);
         }
-        _ => canvas.panel(layout.rect, Edge::RaisedWindow),
+        _ => canvas.flyout_panel(layout.rect),
     }
+}
+
+/// Draws a framed picture of a person on a colored background.
+fn draw_user_picture(canvas: &mut Canvas, painter: &Painter, area: Rect) {
+    const WHITE: Color = Color(0xFFFFFF);
+    let corner_px = canvas.metrics.control_corner_px;
+    canvas.tint(area, corner_px, WHITE, 90);
+    canvas.outline_faint(area, corner_px, Color(0x000000), 140);
+    let inner = inset(area, 5);
+    canvas.gradient(inner, 1, (Color(0x7CC0F0), 255), (Color(0x2A6EB0), 255));
+    let size_px = inner.size.w - 14;
+    let person = painter.icons.built_in("user", scaled(size_px, canvas.scale), WHITE);
+    canvas.bitmap(&person, inner.loc + Point::from((7, 7)));
 }
 
 fn draw_field(canvas: &mut Canvas, painter: &Painter, field: Rect, search: &str) {
     let palette = canvas.palette;
-    let corner_px = canvas.metrics.control_corner_px;
+    let is_eleven = canvas.theme.look == Look::Eleven;
+    let corner_px = if is_eleven {
+        field.size.h / 2
+    } else {
+        canvas.metrics.control_corner_px
+    };
     canvas.round_fill(field, corner_px, palette.field);
-    canvas.outline(
-        field,
-        corner_px,
-        if search.is_empty() { palette.outline } else { palette.selection },
-    );
+    let edge = if search.is_empty() { palette.outline } else { palette.selection };
+    canvas.outline(field, corner_px, edge);
     let icon = painter
         .icons
-        .built_in("find", scaled(metrics::SMALL_ICON_PX, canvas.scale), palette.field_text);
+        .built_in("search", scaled(metrics::SMALL_ICON_PX, canvas.scale), palette.disabled_text);
     canvas.bitmap(&icon, field.loc + Point::from((10, (field.size.h - metrics::SMALL_ICON_PX) / 2)));
     let text = Rect::new(field.loc + Point::from((34, 0)), (field.size.w - 42, field.size.h).into());
     if search.is_empty() {
@@ -551,7 +618,15 @@ fn draw_heading(canvas: &mut Canvas, look: Look, layout: &Layout, model: &StartM
         _ => "Pinned",
     };
     let color = text_color(canvas, look);
+    if look == Look::Eight {
+        canvas.text(text, layout.heading, TextStyle::new(color).light().sized(EIGHT_HEADING_PX));
+        return;
+    }
     canvas.text(text, layout.heading, TextStyle::new(color).bold());
+    if !layout.parts.iter().any(|(_, part)| matches!(part, StartPart::Recent(_))) {
+        return;
+    }
+    canvas.text("Recent files", layout.recent_heading, TextStyle::new(color).bold());
 }
 
 fn draw_part(canvas: &mut Canvas, painter: &Painter, look: Look, model: &StartModel, rect: Rect, part: StartPart) {
@@ -581,13 +656,16 @@ fn draw_part(canvas: &mut Canvas, painter: &Painter, look: Look, model: &StartMo
             Entry::Header(_) => return,
         },
         StartPart::Pin(index) => (model.pins[index].name.as_str(), Picture::App(&model.pins[index].icon)),
-        StartPart::Link(index) => (model.links[index].label, Picture::BuiltIn(model.links[index].icon)),
+        StartPart::Link(index) => (model.links[index].label.as_str(), Picture::BuiltIn(model.links[index].icon)),
+        StartPart::Recent(index) => (model.recent[index].label.as_str(), Picture::BuiltIn(model.recent[index].icon)),
         StartPart::User => (model.user.as_str(), Picture::BuiltIn("user")),
+        StartPart::Power if look == Look::Seven => {
+            draw_shut_down(canvas, rect);
+            return;
+        }
         StartPart::Power => ("Power", Picture::BuiltIn("power")),
         StartPart::AllApps => {
-            let label = if model.shows_all { "Back" } else { "All apps" };
-            canvas.outline(rect, canvas.metrics.control_corner_px, palette.outline);
-            canvas.text(label, rect, TextStyle::new(text).aligned(Align::Center));
+            draw_all_apps(canvas, look, rect, model.shows_all, is_hovered, text);
             return;
         }
     };
@@ -613,6 +691,41 @@ fn draw_part(canvas: &mut Canvas, painter: &Painter, look: Look, model: &StartMo
     }
 }
 
+/// Draws the button that switches between the pinned and all programs.
+fn draw_all_apps(canvas: &mut Canvas, look: Look, rect: Rect, shows_all: bool, is_hovered: bool, text: Color) {
+    let palette = canvas.palette;
+    if look == Look::Seven {
+        let line = Rect::new(rect.loc + Point::from((10, -3)), (rect.size.w - 20, 1).into());
+        canvas.tint(line, 0, palette.outline, 90);
+        let label = Rect::new(rect.loc + Point::from((34, 0)), (rect.size.w - 34, rect.size.h).into());
+        canvas.text(if shows_all { "Back" } else { "All Programs" }, label, TextStyle::new(text));
+        canvas.arrow_right(rect.loc + Point::from((18, rect.size.h / 2)), text);
+        return;
+    }
+    let corner_px = canvas.metrics.control_corner_px;
+    canvas.round_fill(rect, corner_px, if is_hovered { palette.hover } else { palette.tile });
+    canvas.outline(rect, corner_px, palette.flyout_outline);
+    canvas.text(
+        if shows_all { "Back" } else { "All apps" },
+        rect,
+        TextStyle::new(text).aligned(Align::Center),
+    );
+}
+
+/// Draws a glass button with an arrow that opens more choices.
+fn draw_shut_down(canvas: &mut Canvas, rect: Rect) {
+    const ARROW_PX: i32 = 24;
+    let (text, dark) = (canvas.palette.desktop_text, Color(0x000000));
+    canvas.gradient(rect, 3, (text, 95), (text, 25));
+    canvas.outline_faint(rect, 3, dark, 170);
+    canvas.outline_faint(inset(rect, 1), 2, text, 90);
+    let label = Rect::new(rect.loc, (rect.size.w - ARROW_PX, rect.size.h).into());
+    canvas.text("Shut down", label, TextStyle::new(text).aligned(Align::Center));
+    let line = Rect::new(label.loc + Point::from((label.size.w, 2)), (1, rect.size.h - 4).into());
+    canvas.tint(line, 0, dark, 150);
+    canvas.arrow_right(line.loc + Point::from((ARROW_PX / 2, rect.size.h / 2 - 2)), text);
+}
+
 enum Picture<'a> {
     App(&'a str),
     BuiltIn(&'static str),
@@ -636,13 +749,14 @@ fn draw_tile(canvas: &mut Canvas, painter: &Painter, look: Look, app: &StartApp,
             canvas.fill(tile, TILE_COLORS[index % TILE_COLORS.len()]);
             text = palette.desktop_text;
         }
-        Look::Ten => canvas.fill(tile, palette.edge_light),
+        Look::Ten => canvas.tint(tile, 0, palette.tile, 200),
         _ => {}
     }
     if is_hovered && look == Look::Eleven {
         canvas.round_fill(tile, corner_px, palette.hover);
     } else if is_hovered {
-        canvas.outline(inset(tile, 1), 0, text);
+        canvas.outline_faint(tile, 0, text, 150);
+        canvas.outline_faint(inset(tile, 1), 0, text, 150);
     }
     let icon_px = if look == Look::Eight { 48 } else { metrics::LARGE_ICON_PX };
     let icon_top = (tile.size.h - 22 - icon_px) / 2;

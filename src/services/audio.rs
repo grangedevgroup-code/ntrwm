@@ -25,6 +25,17 @@ pub struct Audio {
     pub is_muted: bool,
 }
 
+impl Audio {
+    pub fn speaker_icon(self) -> &'static str {
+        match self.percent {
+            _ if self.is_muted => "volume-muted",
+            66.. => "volume",
+            33..66 => "volume-medium",
+            _ => "volume-low",
+        }
+    }
+}
+
 /// Reads a line such as Volume: 0.45 [MUTED].
 fn parse(text: &str) -> Option<Audio> {
     let volume: f64 = text.strip_prefix("Volume:")?.split_whitespace().next()?.parse().ok()?;

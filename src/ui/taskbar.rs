@@ -8,9 +8,9 @@ use smithay::utils::{Logical, Point};
 use super::{
     canvas::{Align, Canvas, Edge, Rect, TextStyle, inset, scaled},
     icons::fit_pixmap,
-    panel::{Painter, Panel},
+    panel::{Painter, Panel, Surface},
     text::Weight,
-    theme::{Color, Look, metrics},
+    theme::{Color, Look, ThemeKind, metrics},
 };
 use crate::action::WindowId;
 
@@ -18,14 +18,23 @@ const MARGIN_PX: i32 = 4;
 const GAP_PX: i32 = 3;
 const MAX_TASK_PX: i32 = 180;
 const MIN_TASK_PX: i32 = 34;
-const TRAY_ICON_STEP_PX: i32 = 22;
 const TRAY_PADDING_PX: i32 = 6;
-const SHOW_DESKTOP_PX: i32 = 12;
+const TRAY_ICON_MARGIN_PX: i32 = 6;
+const TRAY_LABEL_LEFT_PX: i32 = 21;
+const WHITE: Color = Color(0xFFFFFF);
+const BLACK: Color = Color(0x000000);
+/// Background of a button whose window wants to be seen.
+const ATTENTION: Color = Color(0xDA7B11);
+const NOTIFICATION_BUTTON_PX: i32 = 40;
+const TASK_ICON_PX: i32 = 24;
+/// Icons on the tall buttons of the Windows 7 and 8 looks.
+const LARGE_TASK_ICON_PX: i32 = 32;
 /// Width of the bar on the left or right side, which fits the date.
 const VERTICAL_PX: i32 = 76;
 const VERTICAL_BUTTON_PX: i32 = 40;
 const VERTICAL_CLOCK_PX: i32 = 40;
 const VERTICAL_TRAY_COLUMNS: usize = 3;
+const VERTICAL_TRAY_ROW_PX: i32 = 24;
 
 #[derive(Clone)]
 pub enum TrayImage {
@@ -74,6 +83,9 @@ pub struct TaskbarModel {
     /// Built-in status icons, such as network and volume.
     pub status: Vec<&'static str>,
     pub battery_percent: Option<u8>,
+    /// Name of the bell picture for looks that have a button for notifications.
+    pub bell: Option<&'static str>,
+    pub notification_count: usize,
     pub time: String,
     pub date: String,
     pub is_peeking: bool,
@@ -84,19 +96,31 @@ pub struct TaskbarModel {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaskbarPart {
     Start,
+    Search,
+    TaskView,
     Pin(usize),
     Task(WindowId),
     Tray(usize),
     Status(&'static str),
     Clock,
+    /// The button with the bell next to the clock.
+    Notifications,
     ShowDesktop,
     Empty,
 }
 
-#[derive(Default)]
 pub struct Taskbar {
     panel: Panel<TaskbarModel>,
     parts: Vec<(Rect, TaskbarPart)>,
+}
+
+impl Default for Taskbar {
+    fn default() -> Self {
+        Self {
+            panel: Panel::new(Surface::Taskbar),
+            parts: Vec::new(),
+        }
+    }
 }
 
 /// The side of the screen the taskbar is on.
@@ -217,8 +241,35 @@ fn start_width(canvas: &Canvas) -> i32 {
     match canvas.theme.look {
         Look::Classic => canvas.text_width("Start", Weight::Bold) + metrics::SMALL_ICON_PX + 20 + MARGIN_PX,
         Look::Seven => 54,
+        Look::Eleven => canvas.metrics.task_px,
         _ => 48,
     }
+}
+
+fn show_desktop_px(look: Look) -> i32 {
+    match look {
+        Look::Seven => 15,
+        Look::Ten => 6,
+        Look::Classic | Look::Eight | Look::Eleven => 12,
+    }
+}
+
+fn tray_step_px(look: Look) -> i32 {
+    match look {
+        Look::Classic | Look::Seven => 22,
+        Look::Eight | Look::Ten => 26,
+        Look::Eleven => 28,
+    }
+}
+
+/// Returns the buttons in front of the pinned programs, with their widths.
+fn first_buttons(canvas: &Canvas) -> Vec<(i32, TaskbarPart)> {
+    let mut buttons = vec![(start_width(canvas), TaskbarPart::Start)];
+    if matches!(canvas.theme.look, Look::Ten | Look::Eleven) {
+        let width = start_width(canvas);
+        buttons.extend([(width, TaskbarPart::Search), (width, TaskbarPart::TaskView)]);
+    }
+    buttons
 }
 
 fn battery_label(percent: u8) -> String {
@@ -243,15 +294,24 @@ fn layout(canvas: &Canvas, bar: Rect, model: &TaskbarModel) -> Vec<(Rect, Taskba
     let mut parts = Vec::new();
     let column = |x: i32, width: i32| Rect::new((x, bar.loc.y).into(), (width, bar.size.h).into());
 
-    let mut right = bar.loc.x + bar.size.w - SHOW_DESKTOP_PX;
-    parts.push((column(right, SHOW_DESKTOP_PX), TaskbarPart::ShowDesktop));
-    right -= GAP_PX + TRAY_PADDING_PX;
+    let look = canvas.theme.look;
+    let (desktop_px, step_px) = (show_desktop_px(look), tray_step_px(look));
+    let mut right = bar.loc.x + bar.size.w - desktop_px;
+    parts.push((column(right, desktop_px), TaskbarPart::ShowDesktop));
+    if model.bell.is_some() {
+        right -= NOTIFICATION_BUTTON_PX;
+        parts.push((column(right, NOTIFICATION_BUTTON_PX), TaskbarPart::Notifications));
+    } else {
+        right -= GAP_PX + TRAY_PADDING_PX;
+    }
     let clock = clock_width(canvas, model);
     right -= clock;
-    parts.push((column(right, clock + TRAY_PADDING_PX), TaskbarPart::Clock));
+    let clock_end = if model.bell.is_some() { 0 } else { TRAY_PADDING_PX };
+    parts.push((column(right, clock + clock_end), TaskbarPart::Clock));
     for status in model.status.iter().rev() {
-        let mut width = TRAY_ICON_STEP_PX;
+        let mut width = step_px;
         if is_battery(status)
+            && is_classic(canvas)
             && let Some(percent) = model.battery_percent
         {
             width += canvas.text_width(&battery_label(percent), Weight::Regular) + 2;
@@ -260,11 +320,12 @@ fn layout(canvas: &Canvas, bar: Rect, model: &TaskbarModel) -> Vec<(Rect, Taskba
         parts.push((column(right, width), TaskbarPart::Status(status)));
     }
     for index in (0..model.tray.len()).rev() {
-        right -= TRAY_ICON_STEP_PX;
-        parts.push((column(right, TRAY_ICON_STEP_PX), TaskbarPart::Tray(index)));
+        right -= step_px;
+        parts.push((column(right, step_px), TaskbarPart::Tray(index)));
     }
 
-    let start = start_width(canvas);
+    let first = first_buttons(canvas);
+    let start: i32 = first.iter().map(|(width, _)| width).sum();
     let room = right - TRAY_PADDING_PX - GAP_PX - bar.loc.x - start - GAP_PX;
     let buttons = model.pins.len() as i32 + model.tasks.len() as i32;
     let pin_px = if canvas.metrics.task_px > 0 {
@@ -283,8 +344,11 @@ fn layout(canvas: &Canvas, bar: Rect, model: &TaskbarModel) -> Vec<(Rect, Taskba
         let width = start + pins_px + task_px * model.tasks.len() as i32;
         x += ((bar.size.w - width) / 2).clamp(0, (room + start - width).max(0));
     }
-    parts.push((column(x, start), TaskbarPart::Start));
-    x += start + GAP_PX;
+    for (width, part) in first {
+        parts.push((column(x, width), part));
+        x += width;
+    }
+    x += if is_classic(canvas) { GAP_PX } else { 0 };
     let end = right - TRAY_PADDING_PX - GAP_PX;
     let pins = (0..model.pins.len()).map(|index| (pin_px, TaskbarPart::Pin(index)));
     let tasks = model.tasks.iter().map(|task| (task_px, TaskbarPart::Task(task.window)));
@@ -302,24 +366,31 @@ fn layout(canvas: &Canvas, bar: Rect, model: &TaskbarModel) -> Vec<(Rect, Taskba
 fn vertical_layout(canvas: &Canvas, bar: Rect, model: &TaskbarModel) -> Vec<(Rect, TaskbarPart)> {
     let mut parts = Vec::new();
     let row = |y: i32, height: i32| Rect::new((bar.loc.x, y).into(), (bar.size.w, height).into());
-    let mut bottom = bar.loc.y + bar.size.h - SHOW_DESKTOP_PX;
-    parts.push((row(bottom, SHOW_DESKTOP_PX), TaskbarPart::ShowDesktop));
+    let desktop_px = show_desktop_px(canvas.theme.look);
+    let mut bottom = bar.loc.y + bar.size.h - desktop_px;
+    parts.push((row(bottom, desktop_px), TaskbarPart::ShowDesktop));
+    if model.bell.is_some() {
+        bottom -= VERTICAL_BUTTON_PX;
+        parts.push((row(bottom, VERTICAL_BUTTON_PX), TaskbarPart::Notifications));
+    }
     bottom -= VERTICAL_CLOCK_PX + GAP_PX;
     parts.push((row(bottom, VERTICAL_CLOCK_PX), TaskbarPart::Clock));
 
     let tray = (0..model.tray.len()).map(TaskbarPart::Tray);
     let icons: Vec<TaskbarPart> = tray.chain(model.status.iter().map(|name| TaskbarPart::Status(name))).collect();
     let cell_px = bar.size.w / VERTICAL_TRAY_COLUMNS as i32;
-    bottom -= icons.len().div_ceil(VERTICAL_TRAY_COLUMNS) as i32 * TRAY_ICON_STEP_PX;
+    bottom -= icons.len().div_ceil(VERTICAL_TRAY_COLUMNS) as i32 * VERTICAL_TRAY_ROW_PX;
     for (index, part) in icons.into_iter().enumerate() {
         let column = (index % VERTICAL_TRAY_COLUMNS) as i32;
         let line = (index / VERTICAL_TRAY_COLUMNS) as i32;
-        let corner = (bar.loc.x + column * cell_px, bottom + line * TRAY_ICON_STEP_PX);
-        parts.push((Rect::new(corner.into(), (cell_px, TRAY_ICON_STEP_PX).into()), part));
+        let corner = (bar.loc.x + column * cell_px, bottom + line * VERTICAL_TRAY_ROW_PX);
+        parts.push((Rect::new(corner.into(), (cell_px, VERTICAL_TRAY_ROW_PX).into()), part));
     }
 
     let count = (model.pins.len() + model.tasks.len()) as i32;
-    let room = bottom - GAP_PX - bar.loc.y - VERTICAL_BUTTON_PX;
+    let first = first_buttons(canvas);
+    let first_px = first.len() as i32 * VERTICAL_BUTTON_PX;
+    let room = bottom - GAP_PX - bar.loc.y - first_px;
     let button_px = if count == 0 {
         0
     } else {
@@ -327,10 +398,12 @@ fn vertical_layout(canvas: &Canvas, bar: Rect, model: &TaskbarModel) -> Vec<(Rec
     };
     let mut y = bar.loc.y;
     if canvas.metrics.has_centered_taskbar {
-        y += ((bar.size.h - VERTICAL_BUTTON_PX - count * button_px) / 2).clamp(0, (room - count * button_px).max(0));
+        y += ((bar.size.h - first_px - count * button_px) / 2).clamp(0, (room - count * button_px).max(0));
     }
-    parts.push((row(y, VERTICAL_BUTTON_PX), TaskbarPart::Start));
-    y += VERTICAL_BUTTON_PX;
+    for (_, part) in first {
+        parts.push((row(y, VERTICAL_BUTTON_PX), part));
+        y += VERTICAL_BUTTON_PX;
+    }
     let pins = (0..model.pins.len()).map(TaskbarPart::Pin);
     for part in pins.chain(model.tasks.iter().map(|task| TaskbarPart::Task(task.window))) {
         if y + button_px > bottom - GAP_PX {
@@ -363,7 +436,7 @@ fn button_area(bar: Rect, part: Rect) -> Rect {
 
 fn draw(canvas: &mut Canvas, painter: &Painter, bar: Rect, model: &TaskbarModel, parts: &[(Rect, TaskbarPart)]) {
     let palette = canvas.palette;
-    canvas.glass(bar, palette.taskbar, canvas.metrics.glass_opacity);
+    canvas.glass(bar, palette.taskbar, canvas.metrics.taskbar_opacity);
     let line = inner_edge(bar, painter.taskbar_side);
     let is_vertical = painter.taskbar_side.is_vertical();
     match canvas.theme.look {
@@ -374,19 +447,22 @@ fn draw(canvas: &mut Canvas, painter: &Painter, bar: Rect, model: &TaskbarModel,
             }
         }
         Look::Seven => {
-            canvas.tint(line, 0, palette.desktop_text, 90);
             let upper = Rect::new(bar.loc, (bar.size.w, bar.size.h / 2).into());
             if !is_vertical {
-                canvas.tint(upper, 0, palette.desktop_text, 22);
+                canvas.gradient(upper, 0, (WHITE, 85), (WHITE, 28));
             }
+            canvas.tint(line, 0, BLACK, 190);
+            canvas.tint(inner_line(line, painter.taskbar_side), 0, WHITE, 110);
         }
-        Look::Eleven => canvas.fill(line, palette.outline),
+        Look::Eleven => canvas.tint(line, 0, palette.outline, 150),
         Look::Eight | Look::Ten => {}
     }
     for (rect, part) in parts {
         let button = button_area(bar, *rect);
         let is_lit = model.hovered == Some(*part);
-        if is_lit && !is_classic(canvas) && !matches!(part, TaskbarPart::Empty) {
+        let has_own_light = matches!(part, TaskbarPart::Empty | TaskbarPart::ShowDesktop)
+            || (canvas.theme.look == Look::Seven && matches!(part, TaskbarPart::Start | TaskbarPart::Task(_)));
+        if is_lit && !is_classic(canvas) && !has_own_light {
             draw_light(canvas, *rect);
         }
         match part {
@@ -397,7 +473,10 @@ fn draw(canvas: &mut Canvas, painter: &Painter, bar: Rect, model: &TaskbarModel,
                 );
                 draw_classic_start(canvas, painter, button, model.is_start_open);
             }
-            TaskbarPart::Start => draw_start_mark(canvas, painter, *rect, model.is_start_open),
+            TaskbarPart::Start => draw_start_mark(canvas, painter, *rect, model.is_start_open, is_lit),
+            TaskbarPart::Search => draw_symbol(canvas, painter, *rect, "search"),
+            TaskbarPart::TaskView => draw_symbol(canvas, painter, *rect, "task-view"),
+            TaskbarPart::Notifications => draw_bell(canvas, painter, *rect, model),
             TaskbarPart::Pin(index) => draw_centered_icon(canvas, painter, *rect, &model.pins[*index].icon),
             TaskbarPart::Task(window) => {
                 let Some(task) = model.tasks.iter().find(|task| task.window == *window) else {
@@ -406,22 +485,24 @@ fn draw(canvas: &mut Canvas, painter: &Painter, bar: Rect, model: &TaskbarModel,
                 if is_classic(canvas) {
                     draw_classic_task(canvas, painter, button, task, model.pressed == Some(*window));
                 } else {
-                    draw_task_icon(canvas, painter, *rect, task);
+                    draw_task_icon(canvas, painter, *rect, task, is_lit);
                 }
             }
             TaskbarPart::Tray(index) => draw_tray_picture(canvas, painter, *rect, &model.tray[*index].image),
-            TaskbarPart::Status(name) => draw_status(canvas, painter, *rect, name, model.battery_percent.filter(|_| !is_vertical)),
+            TaskbarPart::Status(name) => draw_status(
+                canvas,
+                painter,
+                *rect,
+                name,
+                model.battery_percent.filter(|_| !is_vertical && is_classic(canvas)),
+                model.battery_percent,
+            ),
             TaskbarPart::Clock => draw_clock(canvas, *rect, model),
             TaskbarPart::ShowDesktop if is_classic(canvas) => {
                 let button = if is_vertical { inset(*rect, 2) } else { button };
                 canvas.panel(button, if model.is_peeking { Edge::Pressed } else { Edge::Raised });
             }
-            TaskbarPart::ShowDesktop => {
-                let size = if is_vertical { (rect.size.w, 1) } else { (1, rect.size.h) };
-                let corner = if is_vertical { (0, 4) } else { (4, 0) };
-                let line = Rect::new(rect.loc + Point::from(corner), size.into());
-                canvas.tint(line, 0, palette.taskbar_text, 70);
-            }
+            TaskbarPart::ShowDesktop => draw_show_desktop(canvas, *rect, is_vertical, is_lit || model.is_peeking),
             TaskbarPart::Empty => {}
         }
     }
@@ -435,12 +516,125 @@ fn draw_light(canvas: &mut Canvas, rect: Rect) {
     canvas.tint(area, canvas.metrics.control_corner_px, canvas.palette.taskbar_text, OPACITY);
 }
 
-fn draw_start_mark(canvas: &mut Canvas, painter: &Painter, rect: Rect, is_open: bool) {
+/// Returns the line next to the outer one, further inside the bar.
+fn inner_line(line: Rect, side: TaskbarSide) -> Rect {
+    let step = match side {
+        TaskbarSide::Bottom => (0, 1),
+        TaskbarSide::Top => (0, -1),
+        TaskbarSide::Left => (-1, 0),
+        TaskbarSide::Right => (1, 0),
+    };
+    Rect::new(line.loc + Point::from(step), line.size)
+}
+
+fn draw_show_desktop(canvas: &mut Canvas, rect: Rect, is_vertical: bool, is_lit: bool) {
+    let look = canvas.theme.look;
+    if look == Look::Seven {
+        let slab = inset(rect, 1);
+        canvas.gradient(
+            slab,
+            0,
+            (WHITE, if is_lit { 150 } else { 70 }),
+            (WHITE, if is_lit { 90 } else { 15 }),
+        );
+        canvas.outline_faint(rect, 0, BLACK, 150);
+        canvas.outline_faint(slab, 0, WHITE, 90);
+        return;
+    }
+    if is_lit && look != Look::Eleven {
+        canvas.tint(rect, 0, canvas.palette.taskbar_text, 40);
+    }
+    if look == Look::Eleven && !is_lit {
+        return;
+    }
+    let is_thin = rect.size.w.min(rect.size.h) < metrics::SMALL_ICON_PX / 2;
+    let offset = if is_thin { 0 } else { rect.size.w.min(rect.size.h) / 2 };
+    let (corner, size) = if is_vertical {
+        ((6, offset), (rect.size.w - 12, 1))
+    } else {
+        (
+            (offset, if is_thin { 0 } else { 14 }),
+            (1, if is_thin { rect.size.h } else { rect.size.h - 28 }),
+        )
+    };
+    canvas.tint(
+        Rect::new(rect.loc + Point::from(corner), size.into()),
+        0,
+        canvas.palette.taskbar_text,
+        90,
+    );
+}
+
+fn draw_start_mark(canvas: &mut Canvas, painter: &Painter, rect: Rect, is_open: bool, is_lit: bool) {
+    const ORB_PX: i32 = 38;
+    const MARK_PX: i32 = 18;
+    const ELEVEN_MARK_PX: i32 = 24;
+    if canvas.theme.look == Look::Seven {
+        let orb = painter.icons.drawn("start-orb", scaled(ORB_PX, canvas.scale));
+        let corner = centered(rect, ORB_PX);
+        canvas.bitmap(&orb, corner);
+        if is_lit || is_open {
+            canvas.tint(
+                inset(Rect::new(corner, (ORB_PX, ORB_PX).into()), 2),
+                ORB_PX / 2,
+                Color(0xBDEBFF),
+                70,
+            );
+        }
+        return;
+    }
     if is_open {
         draw_light(canvas, rect);
     }
-    let icon = painter.icons.drawn("start", scaled(metrics::MEDIUM_ICON_PX, canvas.scale));
-    canvas.bitmap(&icon, centered(rect, metrics::MEDIUM_ICON_PX));
+    if canvas.theme.look == Look::Eleven {
+        let mark = painter.icons.drawn("start-bright", scaled(ELEVEN_MARK_PX, canvas.scale));
+        canvas.bitmap(&mark, centered(rect, ELEVEN_MARK_PX));
+        return;
+    }
+    let color = if is_lit || is_open {
+        lit_mark_color(canvas.theme.kind)
+    } else {
+        canvas.palette.taskbar_text
+    };
+    let mark = painter.icons.built_in("start-grid", scaled(MARK_PX, canvas.scale), color);
+    canvas.bitmap(&mark, centered(rect, MARK_PX));
+}
+
+/// Returns the color of the Start mark under the pointer.
+fn lit_mark_color(kind: ThemeKind) -> Color {
+    match kind {
+        ThemeKind::Light => Color(0x005A9E),
+        ThemeKind::Dark => Color(0x76B9ED),
+    }
+}
+
+fn draw_symbol(canvas: &mut Canvas, painter: &Painter, rect: Rect, name: &str) {
+    const SYMBOL_PX: i32 = 18;
+    let icon = painter
+        .icons
+        .built_in(name, scaled(SYMBOL_PX, canvas.scale), canvas.palette.taskbar_text);
+    canvas.bitmap(&icon, centered(rect, SYMBOL_PX));
+}
+
+/// Draws the bell with a mark that says how many notifications were kept.
+fn draw_bell(canvas: &mut Canvas, painter: &Painter, rect: Rect, model: &TaskbarModel) {
+    const BADGE_PX: i32 = 15;
+    let Some(name) = model.bell else {
+        return;
+    };
+    let icon = painter
+        .icons
+        .built_in(name, scaled(metrics::SMALL_ICON_PX, canvas.scale), canvas.palette.taskbar_text);
+    let corner = centered(rect, metrics::SMALL_ICON_PX);
+    canvas.bitmap(&icon, corner);
+    if model.notification_count == 0 {
+        return;
+    }
+    let palette = canvas.palette;
+    let badge = Rect::new(corner + Point::from((7, 5)), (BADGE_PX, BADGE_PX).into());
+    canvas.round_fill(badge, BADGE_PX / 2, palette.selection);
+    let style = TextStyle::new(palette.selection_text).aligned(Align::Center).sized(9.0);
+    canvas.text(&model.notification_count.min(99).to_string(), badge, style);
 }
 
 fn centered(rect: Rect, size_px: i32) -> Point<i32, Logical> {
@@ -448,62 +642,102 @@ fn centered(rect: Rect, size_px: i32) -> Point<i32, Logical> {
 }
 
 fn draw_centered_icon(canvas: &mut Canvas, painter: &Painter, rect: Rect, name: &str) {
-    let icon = painter.icons.application(name, scaled(metrics::MEDIUM_ICON_PX, canvas.scale));
-    canvas.bitmap(&icon, centered(rect, metrics::MEDIUM_ICON_PX));
+    let is_large = matches!(canvas.theme.look, Look::Seven | Look::Eight) && rect.size.w > LARGE_TASK_ICON_PX;
+    let size_px = if is_large { LARGE_TASK_ICON_PX } else { TASK_ICON_PX };
+    let icon = painter.icons.application(name, scaled(size_px, canvas.scale));
+    canvas.bitmap(&icon, centered(rect, size_px));
 }
 
 /// Draws the button of an open window, marked with a line or a frame.
-fn draw_task_icon(canvas: &mut Canvas, painter: &Painter, rect: Rect, task: &TaskButton) {
-    let palette = canvas.palette;
-    if task.needs_attention {
-        canvas.tint(rect, 0, Color(0xDA7B11), 200);
-    } else if task.is_active {
-        draw_light(canvas, rect);
-    }
-    draw_centered_icon(canvas, painter, rect, &task.icon);
-    let line_px = match canvas.theme.look {
+fn draw_task_icon(canvas: &mut Canvas, painter: &Painter, rect: Rect, task: &TaskButton, is_lit: bool) {
+    match canvas.theme.look {
         Look::Seven | Look::Eight => {
-            let frame = Rect::new(rect.loc + Point::from((1, 2)), (rect.size.w - 2, rect.size.h - 4).into());
-            canvas.outline(frame, canvas.metrics.control_corner_px, palette.disabled_text);
-            return;
+            draw_framed_task(canvas, rect, task, is_lit);
+            draw_centered_icon(canvas, painter, rect, &task.icon);
         }
-        Look::Eleven if task.is_active => 16,
-        Look::Eleven => 6,
-        _ if task.is_active => rect.size.w,
-        _ => rect.size.w - 12,
-    };
-    let height = if canvas.theme.look == Look::Eleven { 3 } else { 2 };
-    let corner = (
-        rect.loc.x + (rect.size.w - line_px) / 2,
-        rect.loc.y + rect.size.h - height - if height > 2 { 2 } else { 0 },
+        _ => {
+            if task.needs_attention {
+                canvas.tint(rect, canvas.metrics.control_corner_px, ATTENTION, 200);
+            } else if task.is_active {
+                draw_light(canvas, rect);
+            }
+            draw_centered_icon(canvas, painter, rect, &task.icon);
+            draw_task_line(canvas, rect, task.is_active);
+        }
+    }
+}
+
+/// Draws the glass or flat frame around a task button.
+fn draw_framed_task(canvas: &mut Canvas, rect: Rect, task: &TaskButton, is_lit: bool) {
+    let is_glass = canvas.theme.look == Look::Seven;
+    let corner_px = canvas.metrics.control_corner_px;
+    let margin_px = if is_glass { 1 } else { 0 };
+    let frame = Rect::new(
+        rect.loc + Point::from((1, margin_px)),
+        (rect.size.w - 2, rect.size.h - 2 * margin_px).into(),
     );
-    let color = if canvas.theme.look == Look::Eleven && !task.is_active {
-        palette.disabled_text
-    } else {
-        palette.selection
+    let strength = match (task.is_active, is_lit) {
+        (true, true) => 150,
+        (true, false) => 115,
+        (false, true) => 85,
+        (false, false) => 40,
     };
-    canvas.round_fill(Rect::new(corner.into(), (line_px, height).into()), height / 2, color);
+    if task.needs_attention {
+        canvas.tint(frame, corner_px, ATTENTION, 200);
+    } else if is_glass {
+        canvas.gradient(frame, corner_px, (WHITE, strength), (WHITE, strength / 4));
+        if is_lit {
+            let glow = Rect::new(
+                frame.loc + Point::from((0, frame.size.h / 2)),
+                (frame.size.w, frame.size.h / 2).into(),
+            );
+            canvas.gradient(glow, corner_px, (Color(0x9FE0FF), 0), (Color(0x9FE0FF), 150));
+        }
+    } else {
+        canvas.tint(frame, 0, WHITE, strength * 2 / 3);
+    }
+    if is_glass {
+        canvas.outline_faint(frame, corner_px, BLACK, 170);
+        canvas.outline_faint(inset(frame, 1), corner_px - 1, WHITE, strength.max(90));
+    } else {
+        canvas.outline_faint(frame, 0, WHITE, strength);
+    }
+}
+
+/// Draws the line under the icon of an open window.
+fn draw_task_line(canvas: &mut Canvas, rect: Rect, is_active: bool) {
+    let palette = canvas.palette;
+    let is_eleven = canvas.theme.look == Look::Eleven;
+    let (width, height, margin) = match (is_eleven, is_active) {
+        (true, true) => (16, 3, 4),
+        (true, false) => (6, 3, 4),
+        (false, true) => (rect.size.w, 2, 0),
+        (false, false) => (rect.size.w - 10, 2, 0),
+    };
+    let corner = (rect.loc.x + (rect.size.w - width) / 2, rect.loc.y + rect.size.h - height - margin);
+    let color = match (is_eleven, is_active) {
+        (true, false) => palette.disabled_text,
+        (true, true) => palette.selection,
+        _ => lit_mark_color(canvas.theme.kind),
+    };
+    canvas.round_fill(Rect::new(corner.into(), (width, height).into()), height / 2, color);
 }
 
 fn draw_clock(canvas: &mut Canvas, rect: Rect, model: &TaskbarModel) {
     let style = TextStyle::new(canvas.palette.taskbar_text).aligned(Align::Center);
-    let width = rect.size.w - TRAY_PADDING_PX + 2;
+    let has_end = model.bell.is_none();
+    let width = if has_end { rect.size.w - TRAY_PADDING_PX + 2 } else { rect.size.w };
     if is_classic(canvas) && rect.size.h != VERTICAL_CLOCK_PX {
         let text = Rect::new(rect.loc + Point::from((0, 1)), (width, rect.size.h).into());
         canvas.text(&format!("{}  {}", model.date, model.time), text, style);
         return;
     }
-    let half = rect.size.h / 2;
-    canvas.text(
-        &model.time,
-        Rect::new(rect.loc + Point::from((0, 3)), (width, half - 2).into()),
-        style,
-    );
-    canvas.text(
-        &model.date,
-        Rect::new(rect.loc + Point::from((0, half)), (width, half - 3).into()),
-        style,
-    );
+    const LINE_PX: i32 = 16;
+    let top = rect.loc.y + rect.size.h / 2 - LINE_PX;
+    for (index, text) in [&model.time, &model.date].into_iter().enumerate() {
+        let line = Rect::new((rect.loc.x, top + index as i32 * LINE_PX).into(), (width, LINE_PX).into());
+        canvas.text(text, line, style);
+    }
 }
 
 fn is_battery(status: &str) -> bool {
@@ -525,7 +759,7 @@ fn draw_tray_picture(canvas: &mut Canvas, painter: &Painter, rect: Rect, image: 
 fn tray_icon_corner(rect: Rect) -> Point<i32, Logical> {
     rect.loc
         + Point::from((
-            (TRAY_ICON_STEP_PX - metrics::SMALL_ICON_PX) / 2,
+            TRAY_ICON_MARGIN_PX.min((rect.size.w - metrics::SMALL_ICON_PX) / 2).max(0),
             (rect.size.h - metrics::SMALL_ICON_PX) / 2,
         ))
 }
@@ -578,20 +812,38 @@ fn draw_classic_task(canvas: &mut Canvas, painter: &Painter, button: Rect, task:
     canvas.text(&task.title, label, if task.is_active { style.bold() } else { style });
 }
 
-fn draw_status(canvas: &mut Canvas, painter: &Painter, rect: Rect, name: &str, battery_percent: Option<u8>) {
-    let icon = painter
-        .icons
-        .built_in(name, scaled(metrics::SMALL_ICON_PX, canvas.scale), canvas.palette.taskbar_text);
-    canvas.bitmap(&icon, tray_icon_corner(rect));
+fn draw_status(canvas: &mut Canvas, painter: &Painter, rect: Rect, name: &str, label: Option<u8>, charge: Option<u8>) {
+    let color = canvas.palette.taskbar_text;
+    let icon = painter.icons.built_in(name, scaled(metrics::SMALL_ICON_PX, canvas.scale), color);
+    let corner = tray_icon_corner(rect);
+    canvas.bitmap(&icon, corner);
+    if name == "battery"
+        && let Some(percent) = charge
+    {
+        draw_charge(canvas, corner, percent);
+    }
     if is_battery(name)
-        && let Some(percent) = battery_percent
+        && let Some(percent) = label
     {
         let label = Rect::new(
-            rect.loc + Point::from((TRAY_ICON_STEP_PX - 1, 1)),
-            (rect.size.w - TRAY_ICON_STEP_PX + 3, rect.size.h).into(),
+            rect.loc + Point::from((TRAY_LABEL_LEFT_PX, 1)),
+            (rect.size.w - TRAY_LABEL_LEFT_PX + 2, rect.size.h).into(),
         );
-        canvas.text(&battery_label(percent), label, TextStyle::new(canvas.palette.taskbar_text));
+        canvas.text(&battery_label(percent), label, TextStyle::new(color));
     }
+}
+
+/// Fills the battery picture as far as the battery is charged.
+fn draw_charge(canvas: &mut Canvas, icon: Point<i32, Logical>, percent: u8) {
+    const FULL_PX: i32 = 9;
+    const LOW_PERCENT: u8 = 15;
+    let width = (i32::from(percent) * FULL_PX / 100).max(1);
+    let color = if percent <= LOW_PERCENT {
+        Color(0xE8452A)
+    } else {
+        canvas.palette.taskbar_text
+    };
+    canvas.fill(Rect::new(icon + Point::from((3, 6)), (width, 4).into()), color);
 }
 
 #[cfg(test)]
@@ -620,6 +872,8 @@ mod tests {
             tray: Vec::new(),
             status: vec!["network", "volume", "battery"],
             battery_percent: Some(80),
+            bell: None,
+            notification_count: 0,
             time: "12:30:00".into(),
             date: "12/18/2026".into(),
             pins: Vec::new(),

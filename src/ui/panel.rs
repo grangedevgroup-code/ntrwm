@@ -8,7 +8,7 @@ use smithay::{
         renderer::{
             ImportMem, Renderer,
             element::{
-                Kind,
+                Id, Kind,
                 memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
             },
         },
@@ -21,7 +21,7 @@ use super::{
     icons::Icons,
     taskbar::TaskbarSide,
     text::Fonts,
-    theme::Theme,
+    theme::{Look, Shadow, Theme},
 };
 
 /// Everything needed to paint a panel.
@@ -37,8 +37,10 @@ impl Painter {
     pub fn new(theme: Theme, taskbar_side: TaskbarSide) -> Self {
         let icons = Icons::default();
         icons.set_theme(theme.kind);
+        let fonts = Fonts::load();
+        fonts.set_modern(theme.look != Look::Classic);
         Self {
-            fonts: Rc::new(Fonts::load()),
+            fonts: Rc::new(fonts),
             icons: Rc::new(icons),
             theme,
             taskbar_side,
@@ -59,14 +61,73 @@ struct Content<M> {
     buffer: MemoryRenderBuffer,
 }
 
+/// What a panel is, which decides its shadow and whether what is behind it is blurred.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Surface {
+    #[default]
+    Plain,
+    Taskbar,
+    Menu,
+    Flyout,
+    Window,
+    /// Glass over the whole screen.
+    Screen,
+}
+
 /// The model describes what is visible. Equal models look the same.
 pub struct Panel<M> {
     content: Option<Content<M>>,
+    surface: Surface,
+    /// Tells the graphics card which blur and shadow belong to this panel.
+    ids: [Id; 2],
 }
 
 impl<M> Default for Panel<M> {
     fn default() -> Self {
-        Self { content: None }
+        Self::new(Surface::Plain)
+    }
+}
+
+impl<M> Panel<M> {
+    pub fn new(surface: Surface) -> Self {
+        Self {
+            content: None,
+            surface,
+            ids: [Id::new(), Id::new()],
+        }
+    }
+
+    /// Returns the identifier and corner size of the blur behind the panel.
+    pub fn blur(&self) -> Option<(Id, i32)> {
+        let metrics = self.content.as_ref()?.theme.metrics();
+        let opacity = match self.surface {
+            Surface::Plain | Surface::Window => u8::MAX,
+            Surface::Screen => 0,
+            Surface::Taskbar => metrics.taskbar_opacity,
+            Surface::Menu => metrics.menu_opacity,
+            Surface::Flyout => metrics.flyout_opacity,
+        };
+        (opacity < u8::MAX).then(|| (self.ids[0].clone(), self.corner_px()))
+    }
+
+    /// Returns the identifier, shape and corner size of the shadow around the panel.
+    pub fn shadow(&self) -> Option<(Id, Shadow, i32)> {
+        let metrics = self.content.as_ref()?.theme.metrics();
+        let shadow = match self.surface {
+            Surface::Plain | Surface::Taskbar | Surface::Screen => None,
+            Surface::Menu | Surface::Flyout => metrics.menu_shadow,
+            Surface::Window => metrics.window_shadow,
+        };
+        shadow.map(|shadow| (self.ids[1].clone(), shadow, self.corner_px()))
+    }
+
+    fn corner_px(&self) -> i32 {
+        let metrics = self.content.as_ref().map(|content| content.theme.metrics());
+        metrics.map_or(0, |metrics| match self.surface {
+            Surface::Plain | Surface::Taskbar | Surface::Screen => 0,
+            Surface::Menu | Surface::Flyout => metrics.menu_corner_px,
+            Surface::Window => metrics.window_corner_px,
+        })
     }
 }
 

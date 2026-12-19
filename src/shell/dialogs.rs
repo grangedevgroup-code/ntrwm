@@ -17,7 +17,7 @@ use crate::{
 };
 
 const BUTTON_SIZE: (i32, i32) = (84, 26);
-const PICTURE_EXTENSIONS: [&str; 3] = ["png", "jpg", "jpeg"];
+const PICTURE_EXTENSIONS: [&str; 8] = ["png", "jpg", "jpeg", "svg", "bmp", "gif", "tiff", "webp"];
 const MAX_PICTURES: usize = 100;
 const SPEEDS: [(&str, f64); 5] = [("Slowest", -0.8), ("Slow", -0.4), ("Normal", 0.0), ("Fast", 0.4), ("Fastest", 0.8)];
 const SCREEN_OFF_MINUTES: [u32; 6] = [0, 5, 10, 15, 30, 60];
@@ -116,6 +116,7 @@ pub enum DialogKind {
     Settings(SettingsChoices),
     WifiPassword(String),
     Rename(PathBuf),
+    Shortcut,
     EmptyTrash,
     Message,
 }
@@ -253,6 +254,17 @@ impl Rwm {
             button("Cancel", (268, 80)),
         ];
         self.open_dialog(DialogKind::Rename(path), "Rename", "file", (366, 118), controls);
+    }
+
+    pub fn ask_shortcut(&mut self) {
+        let controls = vec![
+            icon("link"),
+            label("Type the location of a file or folder, or a web address:", (62, 14), (320, 20)),
+            Control::new(Widget::text(""), (62, 40), (320, 24)),
+            button("OK", (208, 80)),
+            button("Cancel", (298, 80)),
+        ];
+        self.open_dialog(DialogKind::Shortcut, "New Shortcut", "link", (396, 118), controls);
     }
 
     pub fn ask_empty_trash(&mut self) {
@@ -398,6 +410,13 @@ impl Rwm {
                     Err(problem) => self.show_message("error", "Rename", &problem),
                 }
             }
+            DialogKind::Shortcut if control == rename::OK => {
+                let target = dialog.text(rename::NAME).trim().to_owned();
+                match self.create_shortcut(&target) {
+                    Ok(()) => self.close_dialog(),
+                    Err(problem) => self.show_message("error", "New Shortcut", &problem),
+                }
+            }
             DialogKind::EmptyTrash if control == trash::YES => {
                 self.close_dialog();
                 self.empty_trash();
@@ -406,6 +425,7 @@ impl Rwm {
             | DialogKind::ShutDown
             | DialogKind::WifiPassword(_)
             | DialogKind::Rename(_)
+            | DialogKind::Shortcut
             | DialogKind::EmptyTrash
             | DialogKind::Message => self.close_dialog(),
         }
@@ -649,6 +669,8 @@ fn find_pictures(current: &str) -> Vec<PathBuf> {
     if !current.is_empty() {
         pictures.push(current.into());
     }
+    let built_in = crate::services::wallpaper::BUILT_IN.iter().map(|(name, _)| PathBuf::from(name));
+    pictures.extend(built_in.filter(|path| path.as_os_str() != current));
     for folder in folders {
         let mut found: Vec<PathBuf> = fs::read_dir(folder)
             .into_iter()

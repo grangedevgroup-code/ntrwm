@@ -8,7 +8,7 @@ mod notifications;
 mod power;
 pub mod power_mode;
 mod tray;
-mod wallpaper;
+pub mod wallpaper;
 
 use std::{
     path::PathBuf,

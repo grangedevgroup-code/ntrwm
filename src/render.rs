@@ -4,12 +4,13 @@ use std::{collections::HashMap, time::Duration};
 
 use smithay::{
     backend::renderer::{
-        Color32F, ImportAll, ImportMem, Renderer,
+        Color32F, ImportAll, ImportMem,
         element::{
-            AsRenderElements, Kind, RenderElementStates, default_primary_scanout_output_compare,
+            AsRenderElements, Id, Kind, RenderElementStates, default_primary_scanout_output_compare,
             memory::MemoryRenderBufferRenderElement,
             solid::{SolidColorBuffer, SolidColorRenderElement},
             surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
+            utils::RescaleRenderElement,
         },
     },
     desktop::{
@@ -29,14 +30,26 @@ use smithay::{
         compositor::{CompositorHandler, with_states},
         fifo::FifoBarrierCachedState,
         fractional_scale::with_fractional_scale,
+        seat::WaylandFocus,
         shell::wlr_layer::Layer,
     },
 };
 
 use crate::{
+    effects::{
+        GlesAccess,
+        blur::BlurElement,
+        rounded::{Clip, RoundedSurface},
+        shadow::{ShadowElement, ShadowShape},
+    },
     shell::Wallpaper,
     state::Rwm,
-    ui::{canvas::Rect, panel::Panel, theme::Color},
+    ui::{
+        canvas::{Rect, inset, scaled},
+        frame::Frame,
+        panel::Panel,
+        theme::{Color, Shadow},
+    },
     windows::Placement,
 };
 
@@ -44,8 +57,12 @@ use crate::{
 const HIDDEN_FRAME_INTERVAL: Duration = Duration::from_secs(1);
 
 render_elements! {
-    pub ScreenElement<R> where R: ImportAll + ImportMem;
+    pub ScreenElement<R> where R: ImportAll + ImportMem + GlesAccess;
     Surface = WaylandSurfaceRenderElement<R>,
+    Rounded = RoundedSurface<R>,
+    Preview = RescaleRenderElement<WaylandSurfaceRenderElement<R>>,
+    Blur = BlurElement,
+    Shadow = ShadowElement,
     Panel = MemoryRenderBufferRenderElement<R>,
     Solid = SolidColorRenderElement,
 }
@@ -56,7 +73,7 @@ pub fn to_color32f(color: Color) -> Color32F {
 }
 
 /// Collects the elements of one screen.
-struct Scene<'a, R: Renderer + ImportAll + ImportMem> {
+struct Scene<'a, R: GlesAccess + ImportAll + ImportMem> {
     renderer: &'a mut R,
     screen: Rect,
     scale: f64,
@@ -65,7 +82,7 @@ struct Scene<'a, R: Renderer + ImportAll + ImportMem> {
 
 impl<R> Scene<'_, R>
 where
-    R: Renderer + ImportAll + ImportMem,
+    R: GlesAccess + ImportAll + ImportMem,
     R::TextureId: Clone + Send + 'static,
 {
     fn position(&self, point: Point<i32, Logical>) -> Point<i32, Physical> {
@@ -73,8 +90,50 @@ where
     }
 
     fn add_panel<M: PartialEq>(&mut self, panel: &Panel<M>) {
-        self.elements
-            .extend(panel.element(self.renderer, self.screen, self.scale).map(ScreenElement::from));
+        let Some((element, rect)) = panel.element(self.renderer, self.screen, self.scale).zip(panel.rect()) else {
+            return;
+        };
+        self.elements.push(element.into());
+        let area = self.pixels(rect);
+        if let Some((id, corner_px)) = panel.blur() {
+            let radius_px = scaled(corner_px, self.scale);
+            self.elements.push(BlurElement::new(id, area, area, radius_px).into());
+        }
+        if let Some((id, shadow, corner_px)) = panel.shadow() {
+            self.add_shadow(id, area, shadow, corner_px);
+        }
+    }
+
+    /// Returns the pixels of the screen a rectangle of the desktop covers.
+    fn pixels(&self, rect: Rect) -> Rectangle<i32, Physical> {
+        let size = (scaled(rect.size.w, self.scale), scaled(rect.size.h, self.scale));
+        Rectangle::new(self.position(rect.loc), size.into())
+    }
+
+    fn add_shadow(&mut self, id: Id, area: Rectangle<i32, Physical>, shadow: Shadow, corner_px: i32) {
+        let shape = ShadowShape {
+            radius_px: scaled(corner_px, self.scale),
+            reach_px: scaled(shadow.reach_px, self.scale),
+            drop_px: scaled(shadow.drop_px, self.scale),
+            strength: shadow.strength,
+        };
+        self.elements.push(ShadowElement::new(id, area, shape).into());
+    }
+
+    fn add_frame(&mut self, frame: &Frame) {
+        let strips = frame.elements(self.renderer, self.screen, self.scale);
+        self.elements.extend(strips.into_iter().map(ScreenElement::from));
+        let Some(looks) = frame.looks() else {
+            return;
+        };
+        let outer = self.pixels(looks.outer);
+        for (id, strip) in looks.glass {
+            let (strip, radius_px) = (self.pixels(strip), scaled(looks.corner_px, self.scale));
+            self.elements.push(BlurElement::new(id, strip, outer, radius_px).into());
+        }
+        if let Some((id, shadow)) = looks.shadow {
+            self.add_shadow(id, outer, shadow, looks.corner_px);
+        }
     }
 
     fn add_wallpaper(&mut self, wallpaper: &Wallpaper) {
@@ -105,16 +164,53 @@ where
         ));
     }
 
-    fn add_window(&mut self, window: &Window, content: Point<i32, Logical>) {
+    /// Adds the content of a window, cut to the round corners of its frame.
+    fn add_window(&mut self, window: &Window, content: Point<i32, Logical>, frame: Option<&Frame>) {
         let position = self.position(content - window.geometry().loc);
+        let clip = frame.and_then(Frame::looks).and_then(|looks| {
+            let radius_px = scaled(looks.corner_px - looks.border_px, self.scale);
+            let area = self.pixels(inset(looks.outer, looks.border_px));
+            Clip::new(self.renderer, area, radius_px)
+        });
         let scale = Scale::from(self.scale);
-        self.elements.extend(AsRenderElements::<R>::render_elements::<ScreenElement<R>>(
-            window,
+        let surface = window.wl_surface();
+        let (Some(clip), Some(surface)) = (clip, surface) else {
+            let elements = AsRenderElements::<R>::render_elements::<ScreenElement<R>>(window, self.renderer, position, scale, 1.0);
+            self.elements.extend(elements);
+            return;
+        };
+        for (popup, offset) in PopupManager::popups_for_surface(&surface) {
+            let offset = window.geometry().loc + offset - popup.geometry().loc;
+            let corner = position + offset.to_f64().to_physical(self.scale).to_i32_round();
+            self.add_surface(popup.wl_surface(), corner, Kind::Unspecified);
+        }
+        let parts: Vec<WaylandSurfaceRenderElement<R>> =
+            render_elements_from_surface_tree(self.renderer, &surface, position, scale, 1.0, Kind::ScanoutCandidate);
+        let rounded = parts.into_iter().map(|part| RoundedSurface::new(part, clip.clone()).into());
+        self.elements.extend(rounded);
+    }
+
+    /// Adds a small copy of a window.
+    fn add_picture(&mut self, window: &Window, place: Rect) {
+        let Some(surface) = window.wl_surface() else {
+            return;
+        };
+        let geometry = window.geometry();
+        let factor = f64::from(place.size.w) / f64::from(geometry.size.w.max(1));
+        let corner = self.position(place.loc);
+        let margin: Point<i32, Physical> = geometry.loc.to_f64().to_physical(self.scale).to_i32_round();
+        let parts: Vec<WaylandSurfaceRenderElement<R>> = render_elements_from_surface_tree(
             self.renderer,
-            position,
-            scale,
+            &surface,
+            corner - margin,
+            Scale::from(self.scale),
             1.0,
-        ));
+            Kind::Unspecified,
+        );
+        let copies = parts
+            .into_iter()
+            .map(|part| RescaleRenderElement::from_element(part, corner, factor).into());
+        self.elements.extend(copies);
     }
 
     fn add_layer(&mut self, output: &Output, layer: Layer) {
@@ -147,7 +243,7 @@ impl Rwm {
     /// Returns everything visible on a screen and the color behind it.
     pub fn screen_elements<R>(&mut self, renderer: &mut R, output: &Output, with_cursor: bool) -> (Vec<ScreenElement<R>>, Color32F)
     where
-        R: Renderer + ImportAll + ImportMem,
+        R: GlesAccess + ImportAll + ImportMem,
         R::TextureId: Clone + Send + 'static,
     {
         let screen = self.space.output_geometry(output).unwrap_or_default();
@@ -198,7 +294,7 @@ impl Rwm {
 
     fn add_overlays<R>(&self, scene: &mut Scene<'_, R>)
     where
-        R: Renderer + ImportAll + ImportMem,
+        R: GlesAccess + ImportAll + ImportMem,
         R::TextureId: Clone + Send + 'static,
     {
         scene.add_panel(&self.shell.level.panel);
@@ -212,8 +308,13 @@ impl Rwm {
         if let Some(flyout) = &self.shell.flyout {
             scene.add_panel(flyout.panel());
         }
-        if let Some(switcher) = &self.shell.switcher {
-            scene.add_panel(switcher.panel());
+        if let Some(gallery) = &self.shell.gallery {
+            for (id, place) in gallery.pictures() {
+                if let Some(managed) = self.windows.get(id) {
+                    scene.add_picture(&managed.window, place);
+                }
+            }
+            scene.add_panel(gallery.panel());
         }
         for notification in &self.shell.notifications {
             scene.add_panel(&notification.content.panel);
@@ -222,24 +323,25 @@ impl Rwm {
 
     fn add_windows<R>(&self, scene: &mut Scene<'_, R>)
     where
-        R: Renderer + ImportAll + ImportMem,
+        R: GlesAccess + ImportAll + ImportMem,
         R::TextureId: Clone + Send + 'static,
     {
         for window in self.space.elements().rev() {
             let Some(position) = self.space.element_location(window) else {
                 continue;
             };
-            scene.add_window(window, position);
-            if let Some(managed) = self.windows.by_window(window).filter(|managed| managed.has_frame()) {
-                let strips = managed.frame.elements(scene.renderer, scene.screen, scene.scale);
-                scene.elements.extend(strips.into_iter().map(ScreenElement::from));
+            let managed = self.windows.by_window(window).filter(|managed| managed.has_frame());
+            let frame = managed.map(|managed| &managed.frame);
+            scene.add_window(window, position, frame);
+            if let Some(frame) = frame {
+                scene.add_frame(frame);
             }
         }
     }
 
     fn add_cursor<R>(&mut self, scene: &mut Scene<'_, R>)
     where
-        R: Renderer + ImportAll + ImportMem,
+        R: GlesAccess + ImportAll + ImportMem,
         R::TextureId: Clone + Send + 'static,
     {
         let pointer = self.pointer.current_location();
@@ -293,7 +395,7 @@ impl Rwm {
 
     fn add_drag_icon<R>(&self, scene: &mut Scene<'_, R>)
     where
-        R: Renderer + ImportAll + ImportMem,
+        R: GlesAccess + ImportAll + ImportMem,
         R::TextureId: Clone + Send + 'static,
     {
         if let Some(icon) = self.dnd_icon.as_ref().filter(|icon| icon.surface.alive()) {

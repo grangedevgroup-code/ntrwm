@@ -1,10 +1,19 @@
 //! Text measuring and glyph drawing, with system fonts for characters the built-in font lacks.
 
-use std::{cell::RefCell, collections::HashMap, fs, process::Command, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    fs,
+    process::Command,
+    rc::Rc,
+};
 
 use fontdue::{Font, FontSettings, Metrics};
 use tracing::warn;
 
+const SELAWIK_REGULAR: &[u8] = include_bytes!("../../resources/fonts/Selawik-Regular.ttf");
+const SELAWIK_SEMIBOLD: &[u8] = include_bytes!("../../resources/fonts/Selawik-Semibold.ttf");
+const SELAWIK_LIGHT: &[u8] = include_bytes!("../../resources/fonts/Selawik-Light.ttf");
 const REGULAR_FONT: &[u8] = include_bytes!("../../resources/fonts/LiberationSans-Regular.ttf");
 const BOLD_FONT: &[u8] = include_bytes!("../../resources/fonts/LiberationSans-Bold.ttf");
 const ELLIPSIS: char = '\u{2026}';
@@ -16,6 +25,8 @@ pub enum Weight {
     #[default]
     Regular,
     Bold,
+    /// Thin letters for large headings.
+    Light,
 }
 
 /// One rasterized character. Coverage holds one opacity byte per pixel.
@@ -31,10 +42,37 @@ struct GlyphKey {
     size_bits: u32,
 }
 
-/// The fonts and the glyphs already drawn with them.
-pub struct Fonts {
+/// The weights of one typeface.
+struct Family {
     regular: Font,
     bold: Font,
+    light: Font,
+}
+
+impl Family {
+    fn load(regular: &[u8], bold: &[u8], light: &[u8]) -> Self {
+        let parse = |bytes: &[u8]| Font::from_bytes(bytes, FontSettings::default()).expect("the built-in font is valid");
+        Self {
+            regular: parse(regular),
+            bold: parse(bold),
+            light: parse(light),
+        }
+    }
+
+    fn font(&self, weight: Weight) -> &Font {
+        match weight {
+            Weight::Regular => &self.regular,
+            Weight::Bold => &self.bold,
+            Weight::Light => &self.light,
+        }
+    }
+}
+
+/// The fonts and the glyphs already drawn with them.
+pub struct Fonts {
+    classic: Family,
+    modern: Family,
+    is_modern: Cell<bool>,
     fallbacks: RefCell<Vec<Rc<Font>>>,
     fallback_for: RefCell<HashMap<char, Option<Rc<Font>>>>,
     glyphs: RefCell<HashMap<GlyphKey, Rc<Glyph>>>,
@@ -42,14 +80,24 @@ pub struct Fonts {
 
 impl Fonts {
     pub fn load() -> Self {
-        let parse = |bytes| Font::from_bytes(bytes, FontSettings::default()).expect("the built-in font is valid");
         Self {
-            regular: parse(REGULAR_FONT),
-            bold: parse(BOLD_FONT),
+            classic: Family::load(REGULAR_FONT, BOLD_FONT, REGULAR_FONT),
+            modern: Family::load(SELAWIK_REGULAR, SELAWIK_SEMIBOLD, SELAWIK_LIGHT),
+            is_modern: Cell::new(false),
             fallbacks: RefCell::default(),
             fallback_for: RefCell::default(),
             glyphs: RefCell::default(),
         }
+    }
+
+    /// Chooses the typeface of the classic look or the one of the newer looks.
+    pub fn set_modern(&self, is_modern: bool) {
+        self.is_modern.set(is_modern);
+        self.glyphs.borrow_mut().clear();
+    }
+
+    fn family(&self) -> &Family {
+        if self.is_modern.get() { &self.modern } else { &self.classic }
     }
 
     pub fn glyph(&self, character: char, weight: Weight, size_px: f32) -> Rc<Glyph> {
@@ -61,15 +109,14 @@ impl Fonts {
         if let Some(glyph) = self.glyphs.borrow().get(&key) {
             return glyph.clone();
         }
-        let main_font = match weight {
-            Weight::Regular => &self.regular,
-            Weight::Bold => &self.bold,
-        };
-        let fallback = if main_font.has_glyph(character) {
+        let main_font = self.family().font(weight);
+        let classic_font = self.classic.font(weight);
+        let fallback = if main_font.has_glyph(character) || classic_font.has_glyph(character) {
             None
         } else {
             self.fallback(character)
         };
+        let main_font = if main_font.has_glyph(character) { main_font } else { classic_font };
         let (metrics, coverage) = fallback.as_deref().unwrap_or(main_font).rasterize(character, size_px);
         let glyph = Rc::new(Glyph { metrics, coverage });
         let mut glyphs = self.glyphs.borrow_mut();
@@ -82,11 +129,15 @@ impl Fonts {
 
     /// Returns the distance from the top of a line to its baseline.
     pub fn ascent(&self, size_px: f32) -> f32 {
-        self.regular.horizontal_line_metrics(size_px).map_or(size_px, |line| line.ascent)
+        self.family()
+            .regular
+            .horizontal_line_metrics(size_px)
+            .map_or(size_px, |line| line.ascent)
     }
 
     pub fn line_height(&self, size_px: f32) -> f32 {
-        self.regular
+        self.family()
+            .regular
             .horizontal_line_metrics(size_px)
             .map_or(size_px, |line| line.ascent - line.descent)
     }

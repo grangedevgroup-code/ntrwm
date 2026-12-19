@@ -6,11 +6,11 @@ use smithay::{
 };
 
 use super::{
-    canvas::{Align, Canvas, Edge, Rect, TextStyle, inset, scaled},
+    canvas::{Align, Canvas, Rect, TextStyle, inset, scaled},
     icons::Bitmap,
-    panel::{Painter, Panel},
+    panel::{Painter, Panel, Surface},
     text::Weight,
-    theme::{Color, Theme, metrics},
+    theme::{Color, Look, Theme, metrics},
 };
 use crate::action::Action;
 
@@ -316,7 +316,7 @@ impl Menu {
             theme: self.theme,
             model,
             rect,
-            panel: Panel::default(),
+            panel: Panel::new(Surface::Menu),
         });
     }
 
@@ -494,7 +494,7 @@ pub fn keep_inside(rect: Rect, screen: Rect) -> Rect {
 
 fn draw_level(canvas: &mut Canvas, painter: &Painter, model: &LevelModel, rect: Rect, rows: &[(usize, Rect)]) {
     let palette = canvas.palette;
-    canvas.panel(rect, Edge::RaisedWindow);
+    canvas.menu_panel(rect);
     if model.style == MenuStyle::Start {
         let inner = inset(rect, EDGE_PX);
         let banner = Rect::new(inner.loc, (BANNER_PX - 2, inner.size.h).into());
@@ -517,12 +517,36 @@ fn draw_level(canvas: &mut Canvas, painter: &Painter, model: &LevelModel, rect: 
 fn draw_item(canvas: &mut Canvas, painter: &Painter, item: &MenuItem, row: Rect, is_selected: bool, style: MenuStyle) {
     let palette = canvas.palette;
     if item.is_separator() {
-        canvas.separator((row.loc.x + 1, row.loc.y + SEPARATOR_PX / 2 - 1).into(), row.size.w - 2);
+        let line = Rect::new((row.loc.x + 1, row.loc.y + SEPARATOR_PX / 2).into(), (row.size.w - 2, 1).into());
+        match canvas.theme.look {
+            Look::Classic => canvas.separator(line.loc - Point::from((0, 1)), line.size.w),
+            Look::Eleven => canvas.tint(line, 0, palette.menu_outline, 170),
+            _ => {
+                let start = ICON_COLUMN_PX;
+                let inner = Rect::new(line.loc + Point::from((start, 0)), (line.size.w - start - 6, 1).into());
+                canvas.tint(inner, 0, palette.menu_outline, 130);
+            }
+        }
         return;
     }
     if is_selected {
-        let area = if canvas.metrics.menu_corner_px > 2 { inset(row, 2) } else { row };
-        canvas.round_fill(area, canvas.metrics.control_corner_px, palette.hover);
+        match canvas.theme.look {
+            Look::Seven => {
+                let area = inset(row, 1);
+                canvas.gradient(area, 2, (palette.menu_hover, 90), (palette.menu_hover, 255));
+                canvas.outline_faint(area, 2, palette.selection, 130);
+            }
+            Look::Eight => {
+                canvas.fill(row, palette.menu_hover);
+                canvas.outline_faint(row, 0, palette.selection, 150);
+            }
+            Look::Eleven => {
+                let area = Rect::new(row.loc + Point::from((2, 1)), (row.size.w - 4, row.size.h - 2).into());
+                canvas.round_fill(area, canvas.metrics.control_corner_px, palette.menu_hover);
+            }
+            Look::Ten => canvas.fill(row, palette.menu_hover),
+            Look::Classic => canvas.fill(row, palette.hover),
+        }
     }
     let text_color = if is_selected { palette.hover_text } else { palette.face_text };
     let (icon_px, icon_column) = match style {
@@ -549,7 +573,12 @@ fn draw_item(canvas: &mut Canvas, painter: &Painter, item: &MenuItem, row: Rect,
         canvas.disabled_text(&item.label, label, Align::Left);
     }
     if matches!(item.entry, MenuEntry::Submenu(_)) {
-        canvas.arrow_right((row.loc.x + row.size.w - 10, icon_center.y).into(), text_color);
+        let center = (row.loc.x + row.size.w - 12, icon_center.y).into();
+        if matches!(canvas.theme.look, Look::Ten | Look::Eleven) {
+            canvas.chevron(center, false, text_color);
+        } else {
+            canvas.arrow_right(center, text_color);
+        }
     }
 }
 
@@ -576,10 +605,7 @@ fn draw_scroll_arrows(canvas: &mut Canvas, rect: Rect, can_go_up: bool, can_go_d
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::{
-        taskbar::TaskbarSide,
-        theme::{Look, Theme, ThemeKind},
-    };
+    use crate::ui::{taskbar::TaskbarSide, theme::ThemeKind};
 
     fn painter() -> Painter {
         let theme = Theme {

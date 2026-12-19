@@ -11,8 +11,9 @@ name = "ntrwm"
 path = "src/main.rs"
 
 [dependencies]
+crc32fast = "1.5.6"
 fontdue = "0.9.5"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
 libc = "0.2"
 resvg = { version = "0.51.0", default-features = false, features = ["raster-images"] }
 percent-encoding = "2"

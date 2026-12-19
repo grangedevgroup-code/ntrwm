@@ -13,8 +13,10 @@ use crate::{
     services::{Audio, SoundDevice, SoundSide, bluetooth::Bluetooth, power_mode::PowerMode},
     state::Rwm,
     ui::{
-        flyout::{Flyout, FlyoutPart, Row, SliderKind},
+        flyout::{Flyout, FlyoutPart, Row, SliderKind, Tile, has_tabs},
+        gallery::GalleryKind,
         panel::Painter,
+        theme::Look,
     },
 };
 
@@ -72,8 +74,7 @@ fn level_row(kind: SliderKind, icon: &'static str, level: Audio) -> Row {
 }
 
 fn speaker_row(level: Audio) -> Row {
-    let icon = if level.is_muted { "volume-muted" } else { "volume" };
-    level_row(SliderKind::Speakers, icon, level)
+    level_row(SliderKind::Speakers, level.speaker_icon(), level)
 }
 
 fn device_rows(devices: &[SoundDevice], side: SoundSide, icon: &'static str) -> Vec<Row> {
@@ -177,6 +178,7 @@ impl Rwm {
         self.shell.close_menu();
         let had_start = self.shell.start.take().is_some();
         let had_flyout = self.shell.flyout.take().is_some();
+        self.shell.close_gallery(GalleryKind::Overview);
         self.input.slider = None;
         self.shell.needs_update |= had_start || had_flyout;
     }
@@ -188,7 +190,15 @@ impl Rwm {
         let Some(output) = self.active_output() else {
             return false;
         };
-        let rows = self.page_rows(page);
+        let mut rows = self.page_rows(page);
+        let is_detail = !matches!(page, Page::Quick | Page::Calendar | Page::Notifications | Page::Clipboard);
+        if !has_tabs(self.theme().look)
+            && is_detail
+            && let Some(first @ Row::Title(_)) = rows.first_mut()
+            && let Row::Title(title) = first.clone()
+        {
+            *first = Row::Header(title);
+        }
         let area = self.work_area(&output);
         let scale = output.current_scale().fractional_scale();
         self.shell
@@ -199,6 +209,14 @@ impl Rwm {
 
     fn page_rows(&self, page: Page) -> Vec<Row> {
         match page {
+            Page::Quick => self.quick_rows(),
+            Page::Calendar => vec![
+                Row::Clock {
+                    time: clock::time_label(self.config.clock_24_hours),
+                    date: clock::date_label(),
+                },
+                Row::Calendar(clock::current_month()),
+            ],
             Page::Network => self.network_rows(),
             Page::Bluetooth => bluetooth_rows(&self.services.bluetooth),
             Page::Sound => self.sound_rows(),
@@ -207,6 +225,87 @@ impl Rwm {
             Page::Clipboard => self.clipboard_rows(),
             Page::Notifications => self.notification_rows(),
         }
+    }
+
+    /// Returns the tiles with the settings people change most.
+    fn tiles(&self) -> Vec<Tile> {
+        let mut tiles = Vec::new();
+        let network = &self.services.network;
+        let connection = network.connection.clone();
+        if let Some(is_on) = network.wifi_is_on {
+            tiles.push(Tile {
+                icon: "wifi",
+                label: connection.filter(|_| is_on).unwrap_or_else(|| "Wi-Fi".to_owned()),
+                is_on,
+                action: Action::SetWifi(!is_on),
+                page: Some(Page::Network),
+            });
+        } else {
+            tiles.push(Tile {
+                icon: network.icon(),
+                label: connection.unwrap_or_else(|| "Network".to_owned()),
+                is_on: network.is_connected,
+                action: Action::OpenPage(Page::Network),
+                page: Some(Page::Network),
+            });
+        }
+        let bluetooth = &self.services.bluetooth;
+        if bluetooth.has_adapter {
+            let connected = bluetooth.devices.iter().find(|device| device.is_connected);
+            tiles.push(Tile {
+                icon: "bluetooth",
+                label: connected.map_or_else(|| "Bluetooth".to_owned(), |device| device.name.clone()),
+                is_on: bluetooth.is_on,
+                action: Action::SetBluetooth(!bluetooth.is_on),
+                page: Some(Page::Bluetooth),
+            });
+        }
+        if let Some(mode) = &self.services.power_mode {
+            let current = mode.choices.iter().position(|name| *name == mode.active).unwrap_or(0);
+            let next = mode.choices.get((current + 1) % mode.choices.len().max(1));
+            tiles.push(Tile {
+                icon: "power-mode",
+                label: PowerMode::label(&mode.active).to_owned(),
+                is_on: mode.active != "balanced",
+                action: next.map_or(Action::Nothing, |next| Action::SetPowerMode(next.clone())),
+                page: Some(Page::Power),
+            });
+        }
+        let mut switch_tile = |icon, label: &str, is_on, action| {
+            tiles.push(Tile {
+                icon,
+                label: label.to_owned(),
+                is_on,
+                action,
+                page: None,
+            });
+        };
+        let (is_awake, is_quiet) = (self.idle.is_kept_awake, self.shell.is_quiet);
+        switch_tile("awake", "Block sleep", is_awake, Action::KeepAwake(!is_awake));
+        switch_tile("bell-off", "Do not disturb", is_quiet, Action::SetQuiet(!is_quiet));
+        switch_tile("monitor", "Display", false, Action::OpenPage(Page::Display));
+        tiles
+    }
+
+    fn footer(&self) -> Row {
+        let battery = self.services.battery;
+        Row::Footer {
+            icon: "battery-charging",
+            label: battery.map(|battery| battery.description()).unwrap_or_default(),
+            action: Action::ShowSettings,
+        }
+    }
+
+    fn quick_rows(&self) -> Vec<Row> {
+        let mut rows = vec![Row::Tiles(self.tiles())];
+        rows.extend(self.brightness_row());
+        match self.services.sound.speakers {
+            Some(level) => rows.push(speaker_row(level)),
+            None => rows.push(note("No speakers or headphones were found.")),
+        }
+        rows.push(button("Sound output and microphone", Action::OpenPage(Page::Sound)));
+        rows.push(self.footer());
+        rows
     }
 
     fn network_rows(&self) -> Vec<Row> {
@@ -228,7 +327,7 @@ impl Rwm {
                 format!("{safety}, signal {}%", wifi.strength_percent)
             };
             Row::Item {
-                icon: "wifi",
+                icon: wifi.icon(),
                 label: wifi.name.clone(),
                 detail,
                 is_marked: wifi.is_active,
@@ -281,7 +380,7 @@ impl Rwm {
                     screen: output.name(),
                     percent,
                 };
-                choice("display", format!("{percent}%"), percent == current, action)
+                choice("monitor", format!("{percent}%"), percent == current, action)
             }));
         }
         rows.push(button("Display settings", Action::ShowSettings));
@@ -324,9 +423,17 @@ impl Rwm {
     }
 
     fn notification_rows(&self) -> Vec<Row> {
-        let mut rows = vec![Row::Title(clock::date_label()), Row::Calendar(clock::current_month())];
+        let look = self.theme().look;
+        // The clock of the Windows 10 look opens its own panel with the calendar.
+        let mut rows = if look == Look::Ten {
+            vec![title("Quick actions"), Row::Tiles(self.tiles())]
+        } else {
+            vec![Row::Title(clock::date_label()), Row::Calendar(clock::current_month())]
+        };
         let is_quiet = self.shell.is_quiet;
-        rows.push(switch("Do not disturb", is_quiet, Action::SetQuiet(!is_quiet)));
+        if look != Look::Ten {
+            rows.push(switch("Do not disturb", is_quiet, Action::SetQuiet(!is_quiet)));
+        }
         rows.push(title("Notifications"));
         if self.shell.notification_history.is_empty() {
             rows.push(note("No new notifications."));

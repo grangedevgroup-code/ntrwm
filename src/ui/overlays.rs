@@ -1,21 +1,27 @@
-//! Small panels that appear for a moment: tooltips, notifications and the window switcher.
+//! Tooltips and notifications.
 
 use smithay::utils::{Logical, Point};
 
 use super::{
     canvas::{Align, Edge, Rect, TextStyle, inset, scaled},
     menu::keep_inside,
-    panel::{Painter, Panel},
+    panel::{Painter, Panel, Surface},
     text::Weight,
     theme::{Look, metrics},
 };
-use crate::action::WindowId;
 
 const LINE_PX: i32 = 17;
 
-#[derive(Default)]
 pub struct Tooltip {
     pub panel: Panel<String>,
+}
+
+impl Default for Tooltip {
+    fn default() -> Self {
+        Self {
+            panel: Panel::new(Surface::Plain),
+        }
+    }
 }
 
 impl Tooltip {
@@ -23,6 +29,8 @@ impl Tooltip {
 
     /// Shows text centered above a point.
     pub fn show(&mut self, painter: &Painter, text: String, anchor: Point<i32, Logical>, screen: Rect, scale: f64) -> bool {
+        let is_classic = painter.theme.look == Look::Classic;
+        let margin = if is_classic { (5, 2) } else { (8, 5) };
         let measure = painter.measure(scale);
         let lines: Vec<String> = text.lines().map(str::to_owned).collect();
         let widest = lines
@@ -30,125 +38,29 @@ impl Tooltip {
             .map(|line| measure.text_width(line, Weight::Regular))
             .max()
             .unwrap_or(0);
-        let size = (widest.min(Self::MAX_WIDTH_PX) + 10, lines.len() as i32 * LINE_PX + 4);
-        let corner = Point::from((anchor.x - size.0 / 2, anchor.y - size.1 - 2));
+        let size = (
+            widest.min(Self::MAX_WIDTH_PX) + 2 * margin.0,
+            lines.len() as i32 * LINE_PX + 2 * margin.1,
+        );
+        let corner = Point::from((anchor.x - size.0 / 2, anchor.y - size.1 - 6));
         let rect = keep_inside(Rect::new(corner, size.into()), screen);
         self.panel.show(painter, rect, scale, text, |canvas, _| {
             let palette = canvas.palette;
-            canvas.fill(rect, palette.edge_dark);
-            canvas.fill(inset(rect, 1), palette.tooltip);
+            if canvas.theme.look == Look::Classic {
+                canvas.fill(rect, palette.edge_dark);
+                canvas.fill(inset(rect, 1), palette.tooltip);
+            } else {
+                let corner_px = canvas.metrics.control_corner_px;
+                canvas.round_fill(rect, corner_px, palette.tooltip);
+                canvas.outline(rect, corner_px, palette.menu_outline);
+            }
             for (index, line) in lines.iter().enumerate() {
                 let area = Rect::new(
-                    rect.loc + Point::from((5, 2 + index as i32 * LINE_PX)),
-                    (rect.size.w - 10, LINE_PX).into(),
+                    rect.loc + Point::from((margin.0, margin.1 + index as i32 * LINE_PX)),
+                    (rect.size.w - 2 * margin.0, LINE_PX).into(),
                 );
                 canvas.text(line, area, TextStyle::new(palette.tooltip_text));
             }
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct SwitcherEntry {
-    pub window: WindowId,
-    pub title: String,
-    pub icon: String,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct SwitcherModel {
-    entries: Vec<SwitcherEntry>,
-    selected: usize,
-}
-
-/// The panel shown while Alt+Tab is held.
-pub struct Switcher {
-    model: SwitcherModel,
-    panel: Panel<SwitcherModel>,
-}
-
-impl Switcher {
-    const CELL_PX: i32 = 44;
-    const MAX_COLUMNS: usize = 8;
-    const PADDING_PX: i32 = 12;
-    const MIN_WIDTH_PX: i32 = 320;
-
-    pub fn new(entries: Vec<SwitcherEntry>, forward: bool) -> Self {
-        let mut switcher = Self {
-            model: SwitcherModel { entries, selected: 0 },
-            panel: Panel::default(),
-        };
-        switcher.step(forward);
-        switcher
-    }
-
-    pub fn step(&mut self, forward: bool) {
-        let count = self.model.entries.len();
-        if count > 0 {
-            self.model.selected = if forward {
-                (self.model.selected + 1) % count
-            } else {
-                (self.model.selected + count - 1) % count
-            };
-        }
-    }
-
-    pub fn selected(&self) -> Option<WindowId> {
-        self.model.entries.get(self.model.selected).map(|entry| entry.window)
-    }
-
-    pub fn remove(&mut self, window: WindowId) {
-        self.model.entries.retain(|entry| entry.window != window);
-        self.model.selected = self.model.selected.min(self.model.entries.len().saturating_sub(1));
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.model.entries.is_empty()
-    }
-
-    pub fn panel(&self) -> &Panel<impl PartialEq + use<>> {
-        &self.panel
-    }
-
-    pub fn repaint(&mut self, painter: &Painter, screen: Rect, scale: f64) -> bool {
-        let count = self.model.entries.len();
-        let columns = count.clamp(1, Self::MAX_COLUMNS) as i32;
-        let rows = count.div_ceil(Self::MAX_COLUMNS).max(1) as i32;
-        let width = (columns * Self::CELL_PX + 2 * Self::PADDING_PX).max(Self::MIN_WIDTH_PX);
-        let height = rows * Self::CELL_PX + 2 * Self::PADDING_PX + 30;
-        let corner = (
-            screen.loc.x + (screen.size.w - width) / 2,
-            screen.loc.y + (screen.size.h - height) / 2,
-        );
-        let rect = Rect::new(corner.into(), (width, height).into());
-        self.panel.show(painter, rect, scale, self.model.clone(), |canvas, model| {
-            let palette = canvas.palette;
-            canvas.panel(rect, Edge::RaisedWindow);
-            let grid_x = rect.loc.x + (rect.size.w - columns * Self::CELL_PX) / 2;
-            for (index, entry) in model.entries.iter().enumerate() {
-                let cell = Point::from((
-                    (index % Self::MAX_COLUMNS) as i32 * Self::CELL_PX,
-                    (index / Self::MAX_COLUMNS) as i32 * Self::CELL_PX,
-                ));
-                let area = Rect::new(
-                    Point::from((grid_x, rect.loc.y + Self::PADDING_PX)) + cell,
-                    (Self::CELL_PX, Self::CELL_PX).into(),
-                );
-                if index == model.selected {
-                    canvas.fill(inset(area, 1), palette.selection);
-                    canvas.fill(inset(area, 3), palette.face);
-                }
-                let icon = painter.icons.application(&entry.icon, scaled(metrics::LARGE_ICON_PX, canvas.scale));
-                canvas.bitmap(&icon, inset(area, (Self::CELL_PX - metrics::LARGE_ICON_PX) / 2).loc);
-            }
-            let label_y = rect.loc.y + rect.size.h - Self::PADDING_PX - 24;
-            let label = Rect::new(
-                (rect.loc.x + Self::PADDING_PX, label_y).into(),
-                (rect.size.w - 2 * Self::PADDING_PX, 24).into(),
-            );
-            canvas.edge(label, Edge::ThinSunken);
-            let title = model.entries.get(model.selected).map_or("", |entry| entry.title.as_str());
-            canvas.text(title, inset(label, 4), TextStyle::new(palette.face_text).aligned(Align::Center));
         })
     }
 }
@@ -187,7 +99,7 @@ impl NotificationPanel {
     pub fn new(notification: Notification) -> Self {
         Self {
             notification,
-            panel: Panel::default(),
+            panel: Panel::new(Surface::Flyout),
             parts: Vec::new(),
         }
     }
@@ -232,7 +144,7 @@ impl NotificationPanel {
             .panel
             .show(painter, rect, scale, self.notification.clone(), |canvas, notification| {
                 let palette = canvas.palette;
-                canvas.panel(rect, Edge::RaisedWindow);
+                canvas.flyout_panel(rect);
                 let icon_px = scaled(metrics::LARGE_ICON_PX, canvas.scale);
                 let icon = painter
                     .icons

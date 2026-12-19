@@ -1,19 +1,24 @@
 //! Window borders and title bars.
 
 use smithay::{
-    backend::renderer::{ImportMem, Renderer, element::memory::MemoryRenderBufferRenderElement},
+    backend::renderer::{
+        ImportMem, Renderer,
+        element::{Id, memory::MemoryRenderBufferRenderElement},
+    },
     utils::{Logical, Point},
 };
 
 use super::{
-    canvas::{Align, Canvas, Edge, Rect, TextStyle, scaled},
+    canvas::{Align, Canvas, Edge, Rect, TextStyle, inset, scaled},
     panel::{Painter, Panel},
-    theme::{Color, Look, Theme, metrics},
+    theme::{Color, Look, Shadow, Theme, ThemeKind, metrics},
 };
 
 /// Color of the close button under the pointer in the flat looks.
 const CLOSE_COLOR: Color = Color(0xE81123);
 const CLOSE_TEXT: Color = Color(0xFFFFFF);
+/// Height of the letters in the large centered titles.
+const EIGHT_TITLE_PX: f32 = 15.0;
 /// Invisible space around a window that still resizes it.
 const GRAB_MARGIN_PX: i32 = 6;
 /// Distance from a corner in which dragging an edge resizes both sides.
@@ -99,9 +104,39 @@ pub struct FrameModel {
 }
 
 /// A frame is four strips so that large windows do not need large pictures.
-#[derive(Default)]
 pub struct Frame {
     strips: [Panel<FrameModel>; 4],
+    shape: Option<FrameShape>,
+    glass_ids: [Id; 4],
+    shadow_id: Id,
+}
+
+struct FrameShape {
+    theme: Theme,
+    outer: Rect,
+    is_active: bool,
+    is_maximized: bool,
+}
+
+/// What the graphics card adds to a frame.
+pub struct FrameLooks {
+    pub outer: Rect,
+    pub corner_px: i32,
+    pub border_px: i32,
+    /// The parts that show a blurred picture of what is behind them.
+    pub glass: Vec<(Id, Rect)>,
+    pub shadow: Option<(Id, Shadow)>,
+}
+
+impl Default for Frame {
+    fn default() -> Self {
+        Self {
+            strips: Default::default(),
+            shape: None,
+            glass_ids: [Id::new(), Id::new(), Id::new(), Id::new()],
+            shadow_id: Id::new(),
+        }
+    }
 }
 
 impl Frame {
@@ -109,8 +144,17 @@ impl Frame {
     pub fn show(&mut self, painter: &Painter, content: Rect, scale: f64, model: &FrameModel) -> bool {
         let extents = frame_extents(painter.theme, model.is_maximized);
         let outer = extents.around(content);
+        self.shape = Some(FrameShape {
+            theme: painter.theme,
+            outer,
+            is_active: model.is_active,
+            is_maximized: model.is_maximized,
+        });
         let mut has_changed = false;
-        for (index, strip) in strips(outer, extents).into_iter().enumerate() {
+        for (index, strip) in strips(outer, extents, corner_overlap(painter.theme, model.is_maximized))
+            .into_iter()
+            .enumerate()
+        {
             let Some(strip) = strip else {
                 has_changed |= self.strips[index].hide();
                 continue;
@@ -121,16 +165,39 @@ impl Frame {
                 draw_border(canvas, strip, outer, model);
                 if is_title {
                     draw_title(canvas, painter, outer, model);
-                    if !model.is_maximized {
-                        canvas.cut_upper_corners(outer, canvas.metrics.window_corner_px);
-                    }
+                }
+                if !model.is_maximized {
+                    canvas.cut_corners(outer, canvas.metrics.window_corner_px);
                 }
             });
         }
         has_changed
     }
 
+    pub fn looks(&self) -> Option<FrameLooks> {
+        /// Part of the shadow that windows in the background keep.
+        const INACTIVE_SHADOW: f32 = 0.6;
+        let shape = self.shape.as_ref()?;
+        let metrics = shape.theme.metrics();
+        let has_glass = metrics.frame_opacity < u8::MAX;
+        let strips = self.strips.iter().filter_map(Panel::rect);
+        let glass = self.glass_ids.iter().cloned().zip(strips);
+        let strength = if shape.is_active { 1.0 } else { INACTIVE_SHADOW };
+        let shadow = metrics.window_shadow.filter(|_| !shape.is_maximized).map(|shadow| Shadow {
+            strength: shadow.strength * strength,
+            ..shadow
+        });
+        Some(FrameLooks {
+            outer: shape.outer,
+            corner_px: if shape.is_maximized { 0 } else { metrics.window_corner_px },
+            border_px: if shape.is_maximized { 0 } else { metrics.border_px },
+            glass: glass.filter(|_| has_glass).collect(),
+            shadow: shadow.map(|shadow| (self.shadow_id.clone(), shadow)),
+        })
+    }
+
     pub fn hide(&mut self) {
+        self.shape = None;
         for strip in &mut self.strips {
             strip.hide();
         }
@@ -161,16 +228,28 @@ fn border_model(model: &FrameModel) -> FrameModel {
     }
 }
 
+/// Returns how far the round lower corners of a frame reach behind the content.
+fn corner_overlap(theme: Theme, is_maximized: bool) -> i32 {
+    let metrics = theme.metrics();
+    if is_maximized {
+        0
+    } else {
+        (metrics.window_corner_px - metrics.border_px).max(0)
+    }
+}
+
 /// Returns the top, left, right and bottom strips.
-fn strips(outer: Rect, extents: Extents) -> [Option<Rect>; 4] {
+fn strips(outer: Rect, extents: Extents, overlap: i32) -> [Option<Rect>; 4] {
     let inner = extents.within(outer);
     let strip =
         |x: i32, y: i32, width: i32, height: i32| (width > 0 && height > 0).then(|| Rect::new((x, y).into(), (width, height).into()));
+    let side_height = inner.size.h - overlap;
+    let bottom = inner.loc.y + side_height;
     [
         strip(outer.loc.x, outer.loc.y, outer.size.w, extents.top),
-        strip(outer.loc.x, inner.loc.y, extents.left, inner.size.h),
-        strip(inner.loc.x + inner.size.w, inner.loc.y, extents.right, inner.size.h),
-        strip(outer.loc.x, inner.loc.y + inner.size.h, outer.size.w, extents.bottom),
+        strip(outer.loc.x, inner.loc.y, extents.left, side_height),
+        strip(inner.loc.x + inner.size.w, inner.loc.y, extents.right, side_height),
+        strip(outer.loc.x, bottom, outer.size.w, extents.bottom + overlap),
     ]
 }
 
@@ -191,18 +270,56 @@ fn title_color(canvas: &Canvas, is_active: bool) -> Color {
 }
 
 fn draw_border(canvas: &mut Canvas, strip: Rect, outer: Rect, model: &FrameModel) {
-    if canvas.theme.look == Look::Classic {
+    let look = canvas.theme.look;
+    if look == Look::Classic {
         canvas.fill(strip, canvas.palette.face);
         if !model.is_maximized {
             canvas.edge(outer, Edge::RaisedWindow);
         }
         return;
     }
-    let (color, opacity) = (title_color(canvas, model.is_active), canvas.metrics.glass_opacity);
-    canvas.glass(strip, color, opacity);
-    if !model.is_maximized {
-        canvas.outline(outer, canvas.metrics.window_corner_px, canvas.palette.outline);
+    let color = title_color(canvas, model.is_active);
+    let corner_px = canvas.metrics.window_corner_px;
+    if look == Look::Seven {
+        draw_aero_glass(canvas, strip, outer, color, model);
+        return;
     }
+    let overlap = corner_overlap(canvas.theme, model.is_maximized);
+    let covered = strip.size.h <= overlap + canvas.metrics.border_px && overlap > 0;
+    if !covered {
+        canvas.glass(strip, color, canvas.metrics.frame_opacity);
+    }
+    if !model.is_maximized {
+        canvas.outline(outer, corner_px, border_color(canvas, model.is_active));
+    }
+}
+
+/// Returns the color of the thin line around a window.
+fn border_color(canvas: &Canvas, is_active: bool) -> Color {
+    match canvas.theme.look {
+        Look::Eight => title_color(canvas, is_active).darker(),
+        _ => canvas.palette.outline,
+    }
+}
+
+/// Draws see-through glass with a light upper edge, a dark outline and a line around the content.
+fn draw_aero_glass(canvas: &mut Canvas, strip: Rect, outer: Rect, color: Color, model: &FrameModel) {
+    const LIGHT: Color = Color(0xFFFFFF);
+    const DARK: Color = Color(0x000000);
+    let (palette, corner_px) = (canvas.palette, canvas.metrics.window_corner_px);
+    canvas.glass(strip, color, canvas.metrics.frame_opacity);
+    let sizes = canvas.metrics;
+    let title_px = sizes.title_bar_px + if model.is_maximized { 0 } else { sizes.border_px };
+    let upper = Rect::new(outer.loc, (outer.size.w, title_px / 2).into());
+    canvas.gradient(upper, 0, (LIGHT, 85), (LIGHT, 25));
+    if model.is_maximized {
+        return;
+    }
+    canvas.outline(outer, corner_px, palette.outline);
+    canvas.outline_faint(inset(outer, 1), corner_px - 1, LIGHT, 130);
+    let content = Extents::normal(canvas.theme).within(outer);
+    canvas.outline_faint(inset(content, -1), 0, DARK, 130);
+    canvas.outline_faint(inset(content, -2), 0, LIGHT, 90);
 }
 
 pub struct TitleLayout {
@@ -221,14 +338,18 @@ pub fn title_layout(outer: Rect, is_maximized: bool, theme: Theme) -> TitleLayou
         (outer.size.w - 2 * border, sizes.title_bar_px).into(),
     );
     let (width, height) = sizes.title_button_px;
-    // Classic buttons float in the bar, and newer ones hang from its top edge.
+    // Classic buttons float in the bar, and newer ones hang from the top edge of the window.
     let (margin, gap) = if theme.look == Look::Classic {
         ((sizes.title_bar_px - height) / 2, 2)
     } else {
         (0, 0)
     };
+    let top = match theme.look {
+        Look::Seven | Look::Eight if !is_maximized => outer.loc.y + 1,
+        _ => bar.loc.y + margin,
+    };
     let right = bar.loc.x + bar.size.w - margin;
-    let button = |x: i32, width: i32| Rect::new((x, bar.loc.y + margin).into(), (width, height).into());
+    let button = |x: i32, width: i32| Rect::new((x, top).into(), (width, height).into());
     let close_x = right - sizes.close_button_px;
     let maximize_x = close_x - gap - width;
     let icon_margin = (sizes.title_bar_px - metrics::SMALL_ICON_PX) / 2;
@@ -304,6 +425,9 @@ fn draw_title(canvas: &mut Canvas, painter: &Painter, outer: Rect, model: &Frame
     let icon = painter.icons.application(&model.icon, scaled(metrics::SMALL_ICON_PX, canvas.scale));
     canvas.bitmap(&icon, layout.icon.loc);
     draw_title_text(canvas, &layout, &model.title, text);
+    if canvas.theme.look == Look::Seven {
+        draw_aero_buttons(canvas, &layout);
+    }
     for (part, button) in [
         (FramePart::Minimize, layout.minimize),
         (FramePart::Maximize, layout.maximize),
@@ -337,7 +461,26 @@ fn draw_title_text(canvas: &mut Canvas, layout: &TitleLayout, title: &str, color
     if canvas.metrics.has_centered_title {
         style = style.aligned(Align::Center);
     }
-    canvas.text(title, label, style);
+    if canvas.theme.look == Look::Eight {
+        style = style.sized(EIGHT_TITLE_PX);
+    }
+    if canvas.theme.look == Look::Seven {
+        let glow = if canvas.theme.kind == ThemeKind::Light {
+            Color(0xFFFFFF)
+        } else {
+            Color(0x000000)
+        };
+        canvas.glowing_text(title, label, style, glow);
+    } else {
+        canvas.text(title, label, style);
+    }
+}
+
+/// Draws the shared frame around the three buttons of a glass title bar.
+fn draw_aero_buttons(canvas: &mut Canvas, layout: &TitleLayout) {
+    let width = layout.close.loc.x + layout.close.size.w - layout.minimize.loc.x;
+    let group = Rect::new(layout.minimize.loc, (width, layout.close.size.h).into());
+    canvas.lower_corners_outline(group, 4, canvas.palette.outline);
 }
 
 #[derive(Clone, Copy)]
@@ -357,19 +500,26 @@ pub fn draw_title_button(canvas: &mut Canvas, button: Rect, part: FramePart, sta
             canvas.panel(button, if state.is_pressed { Edge::Pressed } else { Edge::Raised });
             if text == palette.disabled_text { text } else { palette.face_text }
         }
-        Look::Seven | Look::Eight if is_close && (state.is_active || is_lit) => {
-            canvas.fill(button, if is_lit { CLOSE_COLOR } else { Color(0xC75050) });
-            if canvas.theme.look == Look::Seven {
-                let upper = Rect::new(button.loc, (button.size.w, button.size.h / 2).into());
-                canvas.tint(upper, 0, CLOSE_TEXT, 70);
-                canvas.outline(button, 0, palette.outline);
+        Look::Seven => {
+            draw_aero_button(canvas, button, part, state);
+            if is_close && (state.is_active || is_lit) {
+                CLOSE_TEXT
+            } else {
+                text
             }
+        }
+        Look::Eight if is_close && (state.is_active || is_lit) => {
+            let color = match (state.is_pressed, state.is_hovered) {
+                (true, _) => Color(0x993D3D),
+                (_, true) => Color(0xE04343),
+                _ => Color(0xC75050),
+            };
+            canvas.fill(button, color);
             CLOSE_TEXT
         }
-        Look::Seven => {
-            canvas.tint(button, 0, CLOSE_TEXT, if is_lit { 110 } else { 45 });
-            canvas.outline(button, 0, palette.outline);
-            text
+        Look::Eight if is_lit => {
+            canvas.fill(button, if state.is_pressed { Color(0x3D6099) } else { Color(0x3665B3) });
+            CLOSE_TEXT
         }
         _ if is_lit && is_close => {
             canvas.fill(button, CLOSE_COLOR);
@@ -383,6 +533,37 @@ pub fn draw_title_button(canvas: &mut Canvas, button: Rect, part: FramePart, sta
     }
 }
 
+/// Colors with their opacity at the top, the middle and the bottom of a glass button.
+type GlassColors = ((Color, u8), (Color, u8), (Color, u8));
+
+/// Draws one button of a glass title bar, with a bright upper half and a glow when it is in use.
+fn draw_aero_button(canvas: &mut Canvas, button: Rect, part: FramePart, state: ButtonState) {
+    const LIGHT: Color = Color(0xFFFFFF);
+    let face = inset(button, 1);
+    let is_lit = state.is_hovered || state.is_pressed;
+    let half = face.size.h / 2;
+    let upper = Rect::new(face.loc, (face.size.w, half).into());
+    let lower = Rect::new(face.loc + Point::from((0, half)), (face.size.w, face.size.h - half).into());
+    let (top, middle, bottom): GlassColors = match (part == FramePart::Close, is_lit) {
+        (true, true) => ((Color(0xFBB4A6), 255), (Color(0xE8452A), 255), (Color(0xF4863B), 255)),
+        (true, false) if state.is_active => ((Color(0xE3A599), 235), (Color(0xC0402C), 235), (Color(0xCF6450), 235)),
+        (false, true) => ((Color(0xCBE7FB), 235), (Color(0x4A9FD8), 235), (Color(0x8FE0FA), 235)),
+        _ => ((LIGHT, 130), (LIGHT, 40), (LIGHT, 80)),
+    };
+    let shine = if part == FramePart::Close && is_lit {
+        Color(0xF0705A)
+    } else {
+        top.0
+    };
+    canvas.gradient(upper, 0, top, (shine, middle.1.saturating_sub(20).max(60)));
+    canvas.gradient(lower, 0, middle, bottom);
+    if state.is_pressed {
+        canvas.tint(face, 0, Color(0x000000), 70);
+    }
+    let edge = Rect::new(button.loc, (1, button.size.h - 1).into());
+    canvas.tint(edge, 0, canvas.palette.outline, 160);
+}
+
 /// Returns a centered area for a mark. Pressed classic marks move down and right.
 fn mark_area(button: Rect, (width, height): (i32, i32), shift: i32) -> Rect {
     let corner = (
@@ -393,12 +574,28 @@ fn mark_area(button: Rect, (width, height): (i32, i32), shift: i32) -> Rect {
 }
 
 fn draw_minimize_mark(canvas: &mut Canvas, button: Rect, shift: i32, color: Color) {
-    if canvas.theme.look == Look::Classic {
-        let mark = button.loc + Point::from((5 + shift, 11 + shift));
-        canvas.fill(Rect::new(mark, (7, 2).into()), color);
-    } else {
-        canvas.fill(mark_area(button, (10, 1), 0), color);
+    match canvas.theme.look {
+        Look::Classic => {
+            let mark = button.loc + Point::from((5 + shift, 11 + shift));
+            canvas.fill(Rect::new(mark, (7, 2).into()), color);
+        }
+        Look::Seven => draw_outlined(
+            canvas,
+            Rect::new(mark_area(button, (11, 11), 0).loc + Point::from((0, 7)), (11, 3).into()),
+            color,
+        ),
+        Look::Eight => canvas.fill(
+            Rect::new(mark_area(button, (10, 10), 0).loc + Point::from((0, 7)), (10, 2).into()),
+            color,
+        ),
+        Look::Ten | Look::Eleven => canvas.fill(mark_area(button, (10, 1), 0), color),
     }
+}
+
+/// Draws a white mark with a dark outline so it can be seen on any glass.
+fn draw_outlined(canvas: &mut Canvas, area: Rect, color: Color) {
+    canvas.tint(inset(area, -1), 1, Color(0x2B3A4A), 170);
+    canvas.fill(area, if color == CLOSE_TEXT { color } else { Color(0xF4F7FA) });
 }
 
 fn draw_maximize_mark(canvas: &mut Canvas, button: Rect, shift: i32, color: Color) {
@@ -408,30 +605,68 @@ fn draw_maximize_mark(canvas: &mut Canvas, button: Rect, shift: i32, color: Colo
 
 fn draw_restore_mark(canvas: &mut Canvas, button: Rect, shift: i32, color: Color) {
     let area = mark_area(button, (10, 10), shift);
-    let side = (8, 8);
+    let front = Rect::new(area.loc + Point::from((0, 2)), (8, 8).into());
+    if canvas.theme.look == Look::Seven {
+        draw_small_window(canvas, Rect::new(area.loc + Point::from((3, 0)), (8, 7).into()), color);
+        draw_small_window(canvas, Rect::new(area.loc + Point::from((0, 3)), (8, 7).into()), color);
+        return;
+    }
+    if canvas.theme.look == Look::Eleven {
+        let back = Rect::new(area.loc + Point::from((2, 0)), (8, 8).into());
+        canvas.outline(back, 2, color);
+        canvas.clear(front);
+        canvas.glass(front, title_color(canvas, true), u8::MAX);
+        canvas.outline(front, 1, color);
+        return;
+    }
     canvas.fill(Rect::new(area.loc + Point::from((2, 0)), (8, 1).into()), color);
     canvas.fill(Rect::new(area.loc + Point::from((9, 0)), (1, 8).into()), color);
-    draw_small_window(canvas, Rect::new(area.loc + Point::from((0, 2)), side.into()), color);
+    draw_small_window(canvas, front, color);
 }
 
 fn draw_small_window(canvas: &mut Canvas, area: Rect, color: Color) {
-    canvas.outline(area, 0, color);
-    if canvas.theme.look == Look::Classic {
-        canvas.fill(Rect::new(area.loc, (area.size.w, 2).into()), color);
+    match canvas.theme.look {
+        Look::Seven => {
+            let mark = if color == CLOSE_TEXT { color } else { Color(0xF4F7FA) };
+            canvas.outline_faint(inset(area, -1), 1, Color(0x2B3A4A), 170);
+            canvas.outline(area, 0, mark);
+            canvas.outline(inset(area, 1), 0, mark);
+            canvas.outline_faint(inset(area, 2), 0, Color(0x2B3A4A), 170);
+        }
+        Look::Eleven => canvas.outline(area, 2, color),
+        Look::Eight => {
+            canvas.outline(area, 0, color);
+            canvas.fill(Rect::new(area.loc, (area.size.w, 2).into()), color);
+        }
+        Look::Classic => {
+            canvas.outline(area, 0, color);
+            canvas.fill(Rect::new(area.loc, (area.size.w, 2).into()), color);
+        }
+        Look::Ten => canvas.outline(area, 0, color),
     }
 }
 
 /// Draws the cross that closes something in the middle of an area.
 pub fn draw_cross(canvas: &mut Canvas, button: Rect, shift: i32, color: Color) {
     const SIZE_PX: i32 = 9;
-    let width = if canvas.theme.look == Look::Classic { 2 } else { 1 };
     let origin = mark_area(button, (SIZE_PX, SIZE_PX), shift).loc;
-    for step in 0..SIZE_PX {
-        canvas.fill(Rect::new(origin + Point::from((step, step)), (width, 1).into()), color);
-        canvas.fill(
-            Rect::new(origin + Point::from((SIZE_PX - 1 - step, step)), (width, 1).into()),
-            color,
-        );
+    if canvas.theme.look == Look::Classic {
+        for step in 0..SIZE_PX {
+            canvas.fill(Rect::new(origin + Point::from((step, step)), (2, 1).into()), color);
+            canvas.fill(Rect::new(origin + Point::from((SIZE_PX - 1 - step, step)), (2, 1).into()), color);
+        }
+        return;
+    }
+    let (left, top) = (f64::from(origin.x), f64::from(origin.y));
+    let (right, bottom) = (left + f64::from(SIZE_PX), top + f64::from(SIZE_PX));
+    let strokes: &[(f64, Color)] = match canvas.theme.look {
+        Look::Seven => &[(4.0, Color(0x5A2A24)), (2.2, CLOSE_TEXT)],
+        Look::Eight => &[(1.8, color)],
+        _ => &[(1.0, color)],
+    };
+    for (thickness, color) in strokes {
+        canvas.line((left, top), (right, bottom), *thickness, *color);
+        canvas.line((right, top), (left, bottom), *thickness, *color);
     }
 }
 

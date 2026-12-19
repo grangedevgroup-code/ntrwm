@@ -30,6 +30,10 @@ use crate::{
         start::StartPart,
         taskbar::TaskbarPart,
     },
+    ui::{
+        gallery::{GalleryKind, GalleryPart},
+        theme::Look,
+    },
     windows::Placement,
 };
 
@@ -45,6 +49,7 @@ pub enum Target {
     /// None means a place between the parts of the Start menu.
     Start(Option<StartPart>),
     Flyout(FlyoutPart),
+    Gallery(GalleryPart),
     Notification(u32, NotificationPart),
     Dialog(usize),
     Taskbar(TaskbarPart),
@@ -86,6 +91,9 @@ impl Rwm {
             } else {
                 Target::Nothing
             };
+        }
+        if let Some(part) = self.shell.gallery.as_ref().and_then(|gallery| gallery.part_at(position)) {
+            return Target::Gallery(part);
         }
         if let Some(start) = self.shell.start.as_ref().filter(|start| start.contains(position)) {
             return Target::Start(start.part_at(position));
@@ -225,6 +233,8 @@ impl Rwm {
             self.shell.needs_update = true;
         }
         self.update_popup_hover(&target);
+        let on_desktop = (target == Target::Desktop).then_some(position);
+        self.shell.needs_update |= self.shell.desktop.hover(on_desktop);
         match self.input.pressed.clone() {
             Some(Target::Dialog(_)) => {
                 if let Some(dialog) = self.shell.dialogs.last_mut() {
@@ -243,6 +253,7 @@ impl Rwm {
             _ => {}
         }
         let part = match target {
+            Target::Gallery(_) => self.input.hovered_part,
             Target::Taskbar(part) if part != TaskbarPart::Empty => Some(part),
             _ => None,
         };
@@ -258,6 +269,13 @@ impl Rwm {
 
     /// Highlights what is under the pointer in the Start menu, the tray panel and title bars.
     fn update_popup_hover(&mut self, target: &Target) {
+        let part = match target {
+            Target::Gallery(part) => Some(*part),
+            _ => None,
+        };
+        if let Some(gallery) = &mut self.shell.gallery {
+            self.shell.needs_update |= gallery.hover(part);
+        }
         let frame = match target {
             Target::Frame(id, part) if part.is_button() => Some((*id, *part)),
             _ => None,
@@ -298,6 +316,11 @@ impl Rwm {
             self.shell.needs_update = true;
             return;
         }
+        if let TaskbarPart::Task(id) = part
+            && self.show_preview(id)
+        {
+            return;
+        }
         if let Some(text) = self.tooltip_text(part) {
             self.show_tooltip(text, part);
         }
@@ -306,6 +329,9 @@ impl Rwm {
     fn tooltip_text(&self, part: TaskbarPart) -> Option<String> {
         match part {
             TaskbarPart::Start => Some("Start".to_owned()),
+            TaskbarPart::Search => Some("Search".to_owned()),
+            TaskbarPart::TaskView => Some("Task View".to_owned()),
+            TaskbarPart::Notifications => Some("Notifications".to_owned()),
             TaskbarPart::Task(id) => self.windows.get(id).map(|managed| managed.title.clone()),
             TaskbarPart::Tray(index) => self.services.tray.get(index).map(|item| item.title.clone()),
             TaskbarPart::Pin(index) => self.taskbar_pins().get(index).map(|pin| pin.name.clone()),
@@ -335,7 +361,7 @@ impl Rwm {
             }
             Page::Clipboard => "Clipboard".to_owned(),
             Page::Notifications => "Notifications".to_owned(),
-            Page::Display => "Display".to_owned(),
+            Page::Display | Page::Quick | Page::Calendar => "Display".to_owned(),
         };
         Some(text)
     }
@@ -371,6 +397,7 @@ impl Rwm {
     pub fn hide_hover(&mut self) {
         self.stop_hover_timer();
         self.input.hovered_part = None;
+        self.shell.close_gallery(GalleryKind::Preview);
         let had_tooltip = self.shell.tooltip.panel.hide();
         let was_peeking = std::mem::take(&mut self.shell.is_peeking);
         self.shell.needs_update |= had_tooltip || was_peeking;
@@ -380,8 +407,10 @@ impl Rwm {
     pub fn pointer_pressed(&mut self, button: MouseButton, position: Point<f64, Logical>) -> bool {
         let target = self.target_at(position);
         let is_double = self.is_double_click(button, position, &target);
-        self.hide_hover();
-        if self.shell.has_popup() && !matches!(target, Target::Menu | Target::Start(_) | Target::Flyout(_)) {
+        if !matches!(target, Target::Gallery(_)) {
+            self.hide_hover();
+        }
+        if self.shell.has_popup() && !matches!(target, Target::Menu | Target::Start(_) | Target::Flyout(_) | Target::Gallery(_)) {
             return self.pressed_outside_popup(button, position);
         }
         if !matches!(
@@ -399,7 +428,7 @@ impl Rwm {
             Target::Frame(id, part) => self.frame_pressed(*id, *part, button, position, is_double),
             Target::Desktop => self.desktop_pressed(button, position, is_double),
             Target::Flyout(part) if button == MouseButton::Left => self.flyout_pressed(*part, position),
-            Target::Menu | Target::Start(_) | Target::Flyout(_) | Target::Notification(..) | Target::Nothing => {}
+            Target::Menu | Target::Start(_) | Target::Flyout(_) | Target::Gallery(_) | Target::Notification(..) | Target::Nothing => {}
         }
         self.input.pressed = Some(target);
         true
@@ -416,9 +445,10 @@ impl Rwm {
         }
         self.close_popups();
         let is_opener = match self.target_at(position) {
-            Target::Taskbar(TaskbarPart::Start) => had_start,
-            Target::Taskbar(TaskbarPart::Status(name)) => page.is_some() && status_page(name) == page,
-            Target::Taskbar(TaskbarPart::Clock) => page == Some(Page::Notifications),
+            Target::Taskbar(TaskbarPart::Start | TaskbarPart::Search) => had_start,
+            Target::Taskbar(TaskbarPart::Status(name)) => page.is_some() && self.page_for_status(name) == page,
+            Target::Taskbar(TaskbarPart::Clock) => page == Some(self.clock_page()),
+            Target::Taskbar(TaskbarPart::Notifications) => page == Some(Page::Notifications),
             _ => false,
         };
         if is_opener {
@@ -498,7 +528,7 @@ impl Rwm {
 
     fn taskbar_pressed(&mut self, part: TaskbarPart, button: MouseButton) {
         match (part, button) {
-            (TaskbarPart::Start, MouseButton::Left) => self.toggle_start_menu(),
+            (TaskbarPart::Start | TaskbarPart::Search, MouseButton::Left) => self.toggle_start_menu(),
             (TaskbarPart::Task(id), MouseButton::Left) => {
                 self.shell.pressed_task = Some(id);
                 self.shell.needs_update = true;
@@ -568,6 +598,7 @@ impl Rwm {
             }
             Target::Start(Some(part)) if target == Target::Start(Some(part)) => self.start_clicked(part, button, position),
             Target::Flyout(part) if target == Target::Flyout(part) && button == MouseButton::Left => self.flyout_clicked(part),
+            Target::Gallery(part) if target == Target::Gallery(part) => self.gallery_clicked(part, button),
             Target::Notification(id, part) if target == Target::Notification(id, part) => self.notification_clicked(id, part),
             Target::Taskbar(part) if target == Target::Taskbar(part) => self.taskbar_clicked(part, button, position),
             Target::Frame(id, part) if target == Target::Frame(id, part) && button == MouseButton::Left => match part {
@@ -602,12 +633,12 @@ impl Rwm {
                 }
             }
             (TaskbarPart::Status(name), MouseButton::Left | MouseButton::Right) => {
-                if let Some(page) = status_page(name) {
+                if let Some(page) = self.page_for_status(name) {
                     self.toggle_page(page);
                 }
             }
             (TaskbarPart::Start, MouseButton::Right) => self.open_start_button_menu(place),
-            (TaskbarPart::Status("volume" | "volume-muted"), MouseButton::Middle) => self.perform(Action::ToggleMute),
+            (TaskbarPart::Status(name), MouseButton::Middle) if status_page(name) == Some(Page::Sound) => self.perform(Action::ToggleMute),
             (TaskbarPart::Tray(index), _) => {
                 let click = match button {
                     MouseButton::Right => TrayClick::Menu,
@@ -616,10 +647,28 @@ impl Rwm {
                 };
                 self.services.click_tray(index, click, position.to_i32_round());
             }
-            (TaskbarPart::Clock, MouseButton::Left) => self.toggle_page(Page::Notifications),
+            (TaskbarPart::TaskView, MouseButton::Left) => self.toggle_task_view(),
+            (TaskbarPart::Clock, MouseButton::Left) => self.toggle_page(self.clock_page()),
+            (TaskbarPart::Notifications, MouseButton::Left) => self.toggle_page(Page::Notifications),
             (TaskbarPart::ShowDesktop, MouseButton::Left) => self.toggle_show_desktop(),
             (TaskbarPart::Clock | TaskbarPart::Empty, MouseButton::Right) => self.open_taskbar_menu(place),
             _ => {}
+        }
+    }
+
+    /// Returns the page a tray icon opens, which is the same one for most icons of the Windows 11 look.
+    fn page_for_status(&self, name: &str) -> Option<Page> {
+        let page = status_page(name)?;
+        let is_grouped = !matches!(page, Page::Clipboard | Page::Notifications | Page::Bluetooth);
+        let has_group = self.theme().look == Look::Eleven;
+        Some(if has_group && is_grouped { Page::Quick } else { page })
+    }
+
+    fn clock_page(&self) -> Page {
+        if self.theme().look == Look::Ten {
+            Page::Calendar
+        } else {
+            Page::Notifications
         }
     }
 
@@ -656,7 +705,7 @@ impl Rwm {
                 self.flyout_scrolled(part, rows);
                 true
             }
-            Target::Taskbar(TaskbarPart::Status("volume" | "volume-muted")) if rows != 0 => {
+            Target::Taskbar(TaskbarPart::Status(name)) if rows != 0 && status_page(name) == Some(Page::Sound) => {
                 self.perform(Action::ChangeVolume(-rows.signum() * VOLUME_SCROLL_PERCENT));
                 true
             }
@@ -668,12 +717,12 @@ impl Rwm {
 /// Returns the page a tray icon opens.
 fn status_page(name: &str) -> Option<Page> {
     Some(match name {
-        "volume" | "volume-muted" => Page::Sound,
-        "network" | "network-off" | "wifi" => Page::Network,
+        "volume" | "volume-medium" | "volume-low" | "volume-muted" => Page::Sound,
+        "network" | "network-off" | "wifi" | "wifi-good" | "wifi-weak" => Page::Network,
         "battery" | "battery-charging" | "awake" => Page::Power,
         "bluetooth" => Page::Bluetooth,
         "clipboard" => Page::Clipboard,
-        "bell" => Page::Notifications,
+        "bell" | "bell-off" => Page::Notifications,
         _ => return None,
     })
 }

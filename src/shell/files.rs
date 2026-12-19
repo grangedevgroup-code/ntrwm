@@ -19,6 +19,7 @@ use crate::{
     clock,
     config::{DesktopSettings, home_folder},
     files::{self, COPIED_FILES_TYPE, CopiedFiles, FILE_LIST_TYPE, file_type_for, free_path, picture_for, size_label},
+    new_files::{self, FileGroup, GROUPS},
     services::ServiceEvent,
     state::Rwm,
     ui::{
@@ -54,6 +55,15 @@ fn templates() -> Vec<MenuItem> {
         item(&name, picture_for(&path), Action::New(NewItem::FromTemplate(path)))
     };
     paths.into_iter().map(template).collect()
+}
+
+/// Returns the menu of one group of file types.
+fn file_group(group: &'static FileGroup) -> MenuItem {
+    let types = group.types.iter().map(|file_type| {
+        let picture = picture_for(Path::new(&file_type.file_name()));
+        item(file_type.label, picture, Action::New(NewItem::File(file_type.extension)))
+    });
+    MenuItem::submenu(group.label, MenuIcon::BuiltIn(group.icon), types.collect())
 }
 
 /// Reads the waiting messages of a folder watch. Returns whether there were any.
@@ -132,10 +142,12 @@ impl Rwm {
             item("Folder", "folder", Action::New(NewItem::Folder)),
             item("Text Document", "file", Action::New(NewItem::TextDocument)),
         ];
+        new.insert(1, item("Shortcut", "link", Action::New(NewItem::Shortcut)));
+        new.push(MenuItem::separator());
+        new.extend(GROUPS.iter().map(file_group));
         let templates = templates();
         if !templates.is_empty() {
-            new.push(MenuItem::separator());
-            new.extend(templates);
+            new.push(MenuItem::submenu("Templates", MenuIcon::BuiltIn("documents"), templates));
         }
         let items = vec![
             MenuItem::submenu("View", MenuIcon::None, view),
@@ -236,6 +248,18 @@ impl Rwm {
                 let created = files::create_file(&path);
                 (path, created)
             }
+            NewItem::File(extension) => {
+                let Some(file_type) = new_files::all().find(|file_type| file_type.extension == extension) else {
+                    return;
+                };
+                let path = free_path(&folder, OsStr::new(&file_type.file_name()));
+                let created = file_type.create(&path);
+                (path, created)
+            }
+            NewItem::Shortcut => {
+                self.ask_shortcut();
+                return;
+            }
             NewItem::FromTemplate(template) => {
                 let path = free_path(&folder, template.file_name().unwrap_or_default());
                 let created = fs::copy(&template, &path).map(|_| ());
@@ -249,6 +273,13 @@ impl Rwm {
             }
             Err(error) => self.show_message("error", "New", &format!("The item could not be created.\n{error}")),
         }
+    }
+
+    /// Creates a link to a file, a folder or a web address. Returns the problem if there is one.
+    pub fn create_shortcut(&mut self, target: &str) -> Result<(), String> {
+        files::create_shortcut(target, &desktop_folder())?;
+        self.reload_desktop();
+        Ok(())
     }
 
     pub fn paste_files(&mut self) {

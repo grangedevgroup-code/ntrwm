@@ -24,12 +24,11 @@ pub struct Bitmap {
 }
 
 impl Bitmap {
-    /// Returns the same shape in one color, with its strongest parts fully visible.
+    /// Returns the same shape in one color.
     fn in_color(&self, color: Color) -> Self {
-        let strongest = self.pixels.iter().map(|pixel| pixel >> 24).max().unwrap_or_default().max(1);
         let part = |value: u8, alpha: u32| u32::from(value) * alpha / 255;
         let paint = |pixel: &u32| {
-            let alpha = (pixel >> 24) * 255 / strongest;
+            let alpha = pixel >> 24;
             alpha << 24 | part(color.red(), alpha) << 16 | part(color.green(), alpha) << 8 | part(color.blue(), alpha)
         };
         Self {
@@ -86,6 +85,34 @@ const BUILT_IN: &[(&str, &[u8])] = built_in_icons![
     "awake",
     "power",
     "user",
+    "wifi",
+    "wifi-good",
+    "wifi-weak",
+    "volume-medium",
+    "volume-low",
+    "battery-charging",
+    "bell-off",
+    "search",
+    "task-view",
+    "gear",
+    "power-mode",
+    "back",
+    "chevron",
+    "chevron-down",
+    "check",
+    "pencil",
+    "cut",
+    "copy",
+    "paste",
+    "delete",
+    "refresh",
+    "properties",
+    "new-folder",
+    "new-file",
+    "start-grid",
+    "monitor",
+    "start-bright",
+    "start-orb",
 ];
 
 /// Names of built-in pictures, the theme icons that replace them, and the picture used without a theme.
@@ -115,36 +142,50 @@ const THEMED: &[(&str, &str, &str)] = &[
     ("video", "video-x-generic", "file"),
     ("archive", "package-x-generic", "file"),
     ("pdf", "application-pdf", "file"),
-    ("volume", "audio-volume-high-symbolic", "volume"),
-    ("volume-muted", "audio-volume-muted-symbolic", "volume-muted"),
-    ("battery", "battery-full-symbolic", "battery"),
-    ("battery-charging", "battery-full-charging-symbolic", "battery"),
-    ("network", "network-wired-symbolic", "network"),
-    ("wifi", "network-wireless-signal-excellent-symbolic", "network"),
-    ("network-off", "network-offline-symbolic", "network-off"),
-    ("microphone", "microphone-sensitivity-high-symbolic", "microphone"),
-    ("microphone-muted", "microphone-sensitivity-muted-symbolic", "microphone-muted"),
-    ("brightness", "display-brightness-symbolic", "brightness"),
-    ("lock", "system-lock-screen-symbolic", "lock"),
-    ("power", "system-shutdown-symbolic", "power"),
-    ("user", "avatar-default-symbolic", "user"),
-    ("new-folder", "folder-new-symbolic", "folder"),
-    ("new-file", "document-new-symbolic", "file"),
-    ("cut", "edit-cut-symbolic", ""),
-    ("copy", "edit-copy-symbolic", "clipboard"),
-    ("paste", "edit-paste-symbolic", "clipboard"),
-    ("delete", "edit-delete-symbolic", "trash"),
-    ("refresh", "view-refresh-symbolic", ""),
-    ("rename", "document-edit-symbolic", ""),
-    ("properties", "document-properties-symbolic", ""),
+    ("vector", "image-svg+xml", "file"),
+    ("word", "application-msword", "file"),
+    ("excel", "application-vnd.ms-excel", "file"),
+    ("powerpoint", "application-vnd.ms-powerpoint", "file"),
+    ("writer", "application-vnd.oasis.opendocument.text", "file"),
+    ("calc", "application-vnd.oasis.opendocument.spreadsheet", "file"),
+    ("impress", "application-vnd.oasis.opendocument.presentation", "file"),
+    ("draw", "application-vnd.oasis.opendocument.graphics", "file"),
+    ("rich-text", "application-rtf", "file"),
+    ("table", "text-csv", "file"),
+    ("latex", "text-x-tex", "file"),
+    ("markdown", "text-markdown", "file"),
+    ("html", "text-html", "file"),
+    ("css", "text-css", "file"),
+    ("javascript", "application-javascript", "file"),
+    ("typescript", "text-x-typescript", "file"),
+    ("json", "application-json", "file"),
+    ("xml", "application-xml", "file"),
+    ("settings-file", "application-toml", "file"),
+    ("script", "application-x-shellscript", "file"),
+    ("python", "text-x-python", "file"),
+    ("perl", "application-x-perl", "file"),
+    ("ruby", "application-x-ruby", "file"),
+    ("lua", "text-x-lua", "file"),
+    ("php", "application-x-php", "file"),
+    ("sql", "application-sql", "file"),
+    ("c", "text-x-csrc", "file"),
+    ("cpp", "text-x-c++src", "file"),
+    ("csharp", "text-x-csharp", "file"),
+    ("java", "text-x-java", "file"),
+    ("kotlin", "text-x-kotlin", "file"),
+    ("rust", "text-rust", "file"),
+    ("go", "text-x-go", "file"),
+    ("calendar", "text-calendar", "file"),
+    ("contact", "text-vcard", "file"),
+    ("playlist", "audio-x-mpegurl", "file"),
+    ("link", "emblem-symbolic-link", "file"),
 ];
 
-/// Ending of theme icons that have one color.
-const SYMBOL_ENDING: &str = "-symbolic";
 /// Pictures of this project that have one color.
 const SYMBOLS: &[&str] = &[
     "awake",
     "bell",
+    "bell-off",
     "bluetooth",
     "brightness",
     "clipboard",
@@ -152,6 +193,37 @@ const SYMBOLS: &[&str] = &[
     "microphone-muted",
     "power",
     "user",
+    "volume",
+    "volume-medium",
+    "volume-low",
+    "volume-muted",
+    "battery",
+    "battery-charging",
+    "network",
+    "network-off",
+    "wifi",
+    "wifi-good",
+    "wifi-weak",
+    "lock",
+    "start-grid",
+    "monitor",
+    "search",
+    "task-view",
+    "gear",
+    "power-mode",
+    "back",
+    "chevron",
+    "chevron-down",
+    "check",
+    "pencil",
+    "cut",
+    "copy",
+    "paste",
+    "delete",
+    "refresh",
+    "properties",
+    "new-folder",
+    "new-file",
 ];
 
 const DARK_THEME_FOLDERS: &[&str] = &[
@@ -202,15 +274,12 @@ impl Icons {
         self.cache.borrow_mut().clear();
     }
 
-    /// Returns a picture of the desktop itself, from the installed icon theme when it has one. Symbols get the color of the text.
+    /// Returns a picture of the desktop itself. Symbols are our own and get the color of the text, and the icon theme supplies the rest.
     pub fn built_in(&self, name: &str, size_px: i32, text_color: Color) -> Rc<Bitmap> {
-        let is_symbol = SYMBOLS.contains(&name);
-        let themed = THEMED.iter().find(|(icon, ..)| *icon == name);
-        let themed_symbol = themed.filter(|(_, theme_name, _)| theme_name.ends_with(SYMBOL_ENDING));
-        let symbol = themed_symbol.and_then(|(_, theme_name, _)| self.named(theme_name, size_px));
-        let Some(symbol) = symbol.or_else(|| is_symbol.then(|| self.drawn(name, size_px))) else {
+        if !SYMBOLS.contains(&name) {
             return self.picture(name, size_px);
-        };
+        }
+        let symbol = self.drawn(name, size_px);
         let key = format!("symbol:{name}:{:06x}", text_color.0);
         self.cached(&key, size_px, || Some(symbol.in_color(text_color))).unwrap_or(symbol)
     }
@@ -349,6 +418,18 @@ fn load_file(path: &Path, size_px: i32) -> Option<Bitmap> {
         return Some(fit_pixmap(&Pixmap::decode_png(&bytes).ok()?, size_px)?.into());
     }
     render_svg(&bytes, size_px)
+}
+
+/// Draws an SVG picture so that it covers an area.
+pub fn render_background(svg: &[u8], (width, height): (u32, u32)) -> Option<Pixmap> {
+    let tree = Tree::from_data(svg, &Options::default(), &Resolvers::default()).ok()?;
+    let mut pixmap = Pixmap::new(width, height)?;
+    let size = tree.size();
+    let scale = (width as f32 / size.width()).max(height as f32 / size.height());
+    let margin = |length: u32, drawn: f32| (length as f32 - drawn * scale) / 2.0;
+    let transform = Transform::from_scale(scale, scale).post_translate(margin(width, size.width()), margin(height, size.height()));
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+    Some(pixmap)
 }
 
 fn render_svg(svg: &[u8], size_px: i32) -> Option<Bitmap> {

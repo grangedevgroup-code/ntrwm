@@ -28,9 +28,11 @@ ntrwm --nested
 - Taskbar on any side of the screen, with pinned programs
 - Tray panel with Wi-Fi, Bluetooth, sound devices, volume, microphone, brightness, power mode, clipboard history, notifications and a calendar
 - A switch that blocks sleep and screen locking
-- Desktop files with new, open with, cut, copy, paste, rename, delete and properties
+- Desktop files with open with, cut, copy, paste, rename, delete and properties
+- A New menu with about 60 file types, from Word documents and pictures to archives and scripts
 - A level on the screen while volume, microphone or brightness change
-- Background pictures and a Run dialog
+- Window previews on the taskbar, with Alt+Tab, and in a task view
+- Built-in and own background pictures, and a Run dialog
 - Window snapping, minimize, maximize, show desktop, cascade and tile
 - Notifications, screenshots, screen lock, and turning the screen off when idle
 - X11 programs through Xwayland
@@ -71,4 +73,4 @@ The log of the current session is in `~/.local/state/ntrwm/session.log`. Set `NT
 
 ## License
 
-See [LICENSE](LICENSE). The bundled Liberation Sans fonts have their own license in `resources/fonts`.
+See [LICENSE](LICENSE). The bundled Liberation Sans and Selawik fonts have their own licenses in `resources/fonts`.
