@@ -693,6 +693,10 @@ impl Rwm {
         let interval = Duration::from_millis(MILLISECONDS_PER_SECOND / rate);
         let delay = Duration::from_millis(keys.repeat_delay_ms.max(0) as u64);
         let timer = self.handle.insert_source(Timer::from_duration(delay), move |_, (), state| {
+            if !state.keyboard.pressed_keys().contains(&code) {
+                state.input.repeat = None;
+                return TimeoutAction::Drop;
+            }
             state.use_key(key_use.clone());
             TimeoutAction::ToDuration(interval)
         });
