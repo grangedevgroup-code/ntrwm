@@ -35,7 +35,7 @@ install_arch_packages() {
         xorg-xwayland xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr xdg-user-dirs xdg-utils
         pipewire wireplumber libpulse networkmanager bluez bluez-utils
         foot pcmanfm gvfs swaylock polkit-gnome
-        adwaita-cursors adwaita-icon-theme dconf gnome-themes-extra gsettings-desktop-schemas ttf-liberation
+        adwaita-cursors adwaita-icon-theme dconf gsettings-desktop-schemas ttf-liberation
     )
     # An installed PulseAudio conflicts with its PipeWire replacement and stays.
     if ! pacman -Q pulseaudio >/dev/null 2>&1; then
@@ -64,7 +64,7 @@ install_debian_packages() {
         xwayland xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr xdg-user-dirs xdg-utils \
         pipewire pipewire-pulse wireplumber pulseaudio-utils network-manager bluez power-profiles-daemon \
         foot pcmanfm gvfs swaylock lxqt-policykit libglib2.0-bin \
-        adwaita-icon-theme dconf-gsettings-backend gnome-themes-extra gsettings-desktop-schemas fonts-liberation
+        adwaita-icon-theme dconf-gsettings-backend gsettings-desktop-schemas fonts-liberation
 }
 
 install_fedora_packages() {
@@ -75,7 +75,7 @@ install_fedora_packages() {
         xorg-x11-server-Xwayland xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr xdg-user-dirs xdg-utils
         pipewire pipewire-pulseaudio wireplumber pulseaudio-utils NetworkManager NetworkManager-wifi bluez
         foot pcmanfm gvfs swaylock lxqt-policykit glib2
-        adwaita-cursor-theme adwaita-icon-theme dconf gnome-themes-extra gsettings-desktop-schemas liberation-sans-fonts
+        adwaita-cursor-theme adwaita-icon-theme dconf gsettings-desktop-schemas liberation-sans-fonts
     )
     if ! rpm -q power-profiles-daemon >/dev/null 2>&1; then
         packages+=(tuned-ppd)
