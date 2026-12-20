@@ -127,14 +127,17 @@ enum KeyUse {
 }
 
 impl KeyUse {
-    /// Returns whether holding the key does it again.
+    /// Returns whether holding the key does it again, which keys that open or run something never do.
     fn repeats(&self) -> bool {
-        matches!(
-            self,
-            KeyUse::Shell { .. }
-                | KeyUse::Switch { .. }
-                | KeyUse::Shortcut(Action::ChangeVolume(_) | Action::ChangeMicrophone(_) | Action::ChangeBrightness(_))
-        )
+        match self {
+            KeyUse::Shell { key, .. } => !matches!(*key, Keysym::Return | Keysym::KP_Enter | Keysym::ISO_Enter | Keysym::space),
+            KeyUse::Switch { .. } => true,
+            KeyUse::Shortcut(action) => matches!(
+                action,
+                Action::ChangeVolume(_) | Action::ChangeMicrophone(_) | Action::ChangeBrightness(_) | Action::StepIcons { .. }
+            ),
+            KeyUse::Ignore | KeyUse::FinishSwitch => false,
+        }
     }
 }
 
@@ -885,6 +888,40 @@ mod tests {
             assert_eq!(shortcut(&held(false, false, false), key), None);
         }
         assert_eq!(shortcut(&held(false, true, false), Keysym::c), None);
+    }
+
+    #[test]
+    fn keys_that_run_something_do_not_repeat() {
+        let shell = |key| KeyUse::Shell { key, has_control: false };
+        assert!(!shell(Keysym::Return).repeats());
+        assert!(!shell(Keysym::space).repeats());
+        assert!(shell(Keysym::Down).repeats());
+        assert!(!KeyUse::Shortcut(Action::OpenTerminal).repeats());
+        assert!(KeyUse::Shortcut(Action::ChangeVolume(5)).repeats());
+    }
+
+    #[test]
+    fn desktop_keys_act_on_every_selected_file() {
+        let selection = DesktopSelection {
+            focused: None,
+            files: vec![PathBuf::from("/a"), PathBuf::from("/b")],
+        };
+        let copy = desktop_shortcut(&held(false, true, false), Keysym::c, &selection);
+        assert_eq!(copy, Some(Action::File(FileCommand::Copy, selection.files.clone())));
+        assert_eq!(
+            desktop_shortcut(&held(false, true, false), Keysym::a, &selection),
+            Some(Action::SelectAllIcons)
+        );
+        assert_eq!(
+            desktop_shortcut(&held(false, false, false), Keysym::F2, &selection),
+            None,
+            "rename needs a file"
+        );
+        assert_eq!(
+            desktop_shortcut(&held(true, false, false), Keysym::a, &selection),
+            None,
+            "Super keys are not desktop keys"
+        );
     }
 
     #[test]
