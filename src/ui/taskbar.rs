@@ -79,6 +79,8 @@ pub struct TaskbarModel {
     pub hovered: Option<TaskbarPart>,
     pub is_start_open: bool,
     pub tasks: Vec<TaskButton>,
+    /// Pins and task buttons in the order they appear.
+    pub order: Vec<TaskbarPart>,
     pub tray: Vec<TrayPicture>,
     /// Built-in status icons, such as network and volume.
     pub status: Vec<&'static str>,
@@ -348,9 +350,8 @@ fn layout(canvas: &Canvas, bar: Rect, model: &TaskbarModel) -> Vec<(Rect, Taskba
     }
     x += if is_classic(canvas) { GAP_PX } else { 0 };
     let end = right - TRAY_PADDING_PX - GAP_PX;
-    let pins = (0..model.pins.len()).map(|index| (pin_px, TaskbarPart::Pin(index)));
-    let tasks = model.tasks.iter().map(|task| (task_px, TaskbarPart::Task(task.window)));
-    for (width, part) in pins.chain(tasks) {
+    let width_of = |part: &TaskbarPart| if matches!(part, TaskbarPart::Pin(_)) { pin_px } else { task_px };
+    for (width, part) in model.order.iter().map(|part| (width_of(part), *part)) {
         if x + width > end {
             break;
         }
@@ -402,8 +403,7 @@ fn vertical_layout(canvas: &Canvas, bar: Rect, model: &TaskbarModel) -> Vec<(Rec
         parts.push((row(y, VERTICAL_BUTTON_PX), part));
         y += VERTICAL_BUTTON_PX;
     }
-    let pins = (0..model.pins.len()).map(TaskbarPart::Pin);
-    for part in pins.chain(model.tasks.iter().map(|task| TaskbarPart::Task(task.window))) {
+    for part in model.order.iter().copied() {
         if y + button_px > bottom - GAP_PX {
             break;
         }
@@ -874,9 +874,11 @@ mod tests {
             is_active: false,
             needs_attention: false,
         };
+        let tasks: Vec<TaskButton> = (0..task_count).map(task).collect();
         let model = TaskbarModel {
             is_start_open: false,
-            tasks: (0..task_count).map(task).collect(),
+            order: tasks.iter().map(|task| TaskbarPart::Task(task.window)).collect(),
+            tasks,
             tray: Vec::new(),
             status: vec!["network", "volume", "battery"],
             battery_percent: Some(80),

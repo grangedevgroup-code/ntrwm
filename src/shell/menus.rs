@@ -6,7 +6,7 @@ use smithay::{
 };
 
 use crate::{
-    action::{Action, PowerCommand, WindowCommand, WindowId},
+    action::{Action, PinPlace, PowerCommand, WindowCommand, WindowId},
     apps::App,
     config::home_folder,
     services::TrayMenuItem,
@@ -143,10 +143,13 @@ impl Rwm {
         self.open_menu(items, MenuStyle::Compact, Anchor::Below(position), Some(id));
     }
 
-    /// Opens the window menu above its taskbar button.
+    /// Opens the menu of a taskbar button, with pinning for its program and then the window commands.
     pub fn open_task_menu(&mut self, id: WindowId, position: Point<i32, Logical>) {
+        let pin = self
+            .app_of_window(id)
+            .map(|app| [self.pin_item(PinPlace::Taskbar, &app), MenuItem::separator()]);
         if let Some(managed) = self.windows.get(id) {
-            let items = window_items(managed);
+            let items: Vec<MenuItem> = pin.into_iter().flatten().chain(window_items(managed)).collect();
             self.open_menu(items, MenuStyle::Compact, Anchor::Above(position), Some(id));
         }
     }

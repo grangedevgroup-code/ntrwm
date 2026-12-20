@@ -290,8 +290,10 @@ impl Rwm {
             needs_attention: managed.needs_attention,
         });
         let battery_percent = self.services.battery.map(|battery| battery.percent);
+        let pins = self.taskbar_pins();
         TaskbarModel {
-            pins: self.taskbar_pins(),
+            order: self.taskbar_order(&pins),
+            pins,
             hovered: self.input.hovered_part,
             is_start_open: self.start_is_open(),
             tasks: tasks.collect(),

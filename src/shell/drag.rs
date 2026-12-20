@@ -21,7 +21,7 @@ const START_DISTANCE_PX: f64 = 4.0;
 /// Length of the screen edges near a corner that snap to a quarter.
 const CORNER_PX: i32 = 80;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum Drag {
     Move {
         id: WindowId,
@@ -38,13 +38,19 @@ pub enum Drag {
     },
     /// A box on the desktop that selects the icons it touches.
     Select { start: Point<f64, Logical> },
+    /// A pinned program carried along the taskbar to a new place.
+    Pin {
+        app: String,
+        start: Point<f64, Logical>,
+        has_moved: bool,
+    },
 }
 
 impl Drag {
     fn window(&self) -> Option<WindowId> {
         match self {
             Drag::Move { id, .. } | Drag::Resize { id, .. } => Some(*id),
-            Drag::Select { .. } => None,
+            Drag::Select { .. } | Drag::Pin { .. } => None,
         }
     }
 
@@ -52,8 +58,13 @@ impl Drag {
         match self {
             Drag::Move { .. } => Some(FramePart::Title),
             Drag::Resize { sides, .. } => Some(FramePart::Border(*sides)),
-            Drag::Select { .. } => None,
+            Drag::Select { .. } | Drag::Pin { .. } => None,
         }
+    }
+
+    /// Returns whether the pointer has moved far enough from where the drag began.
+    fn has_left(start: Point<f64, Logical>, pointer: Point<f64, Logical>) -> bool {
+        (pointer.x - start.x).hypot(pointer.y - start.y) >= START_DISTANCE_PX
     }
 }
 
@@ -126,7 +137,7 @@ impl Rwm {
     }
 
     pub fn continue_drag(&mut self, pointer: Point<f64, Logical>) {
-        match self.input.drag {
+        match self.input.drag.clone() {
             None => {}
             Some(Drag::Select { start }) => {
                 self.shell.desktop.stretch_box(start, pointer);
@@ -135,9 +146,25 @@ impl Rwm {
             Some(Drag::Resize { id, start, content, sides }) => {
                 self.resize_window(id, content, sides, (pointer - start).to_i32_round());
             }
+            Some(Drag::Pin { app, start, has_moved }) => {
+                if !has_moved && !Drag::has_left(start, pointer) {
+                    return;
+                }
+                let target = match self.target_at(pointer) {
+                    Target::Taskbar(part) => self.pinned_app_at(part),
+                    _ => None,
+                };
+                if let Some(target) = target {
+                    self.move_pin_onto(&app, &target);
+                }
+                self.input.drag = Some(Drag::Pin {
+                    app,
+                    start,
+                    has_moved: true,
+                });
+            }
             Some(Drag::Move { id, start, offset, .. }) => {
-                let distance = (pointer.x - start.x).hypot(pointer.y - start.y);
-                if offset.is_none() && distance < START_DISTANCE_PX {
+                if offset.is_none() && !Drag::has_left(start, pointer) {
                     return;
                 }
                 if offset.is_none() {
@@ -185,7 +212,8 @@ impl Rwm {
                 self.shell.desktop.finish_box();
                 self.shell.needs_update = true;
             }
-            Some(Drag::Move { .. }) | None => {}
+            Some(Drag::Pin { has_moved: true, .. }) => self.save_config(),
+            Some(Drag::Move { .. } | Drag::Pin { .. }) | None => {}
         }
         self.shell.set_snap_outline(None);
         self.queue_redraw_all();
@@ -201,7 +229,7 @@ impl Rwm {
     }
 
     pub fn drag_window_gone(&mut self, id: WindowId) {
-        if self.input.drag.is_some_and(|drag| drag.window() == Some(id)) {
+        if self.input.drag.as_ref().is_some_and(|drag| drag.window() == Some(id)) {
             self.input.drag = None;
             self.shell.set_snap_outline(None);
         }

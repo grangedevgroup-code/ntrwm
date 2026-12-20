@@ -559,6 +559,16 @@ impl Rwm {
             }
             _ => {}
         }
+        if button == MouseButton::Left
+            && let Some(app) = self.pinned_app_at(part)
+        {
+            let start = self.pointer.current_location();
+            self.input.drag = Some(Drag::Pin {
+                app,
+                start,
+                has_moved: false,
+            });
+        }
     }
 
     fn frame_pressed(&mut self, id: WindowId, part: FramePart, button: MouseButton, position: Point<f64, Logical>, is_double: bool) {
@@ -612,8 +622,13 @@ impl Rwm {
         let Some(pressed) = self.input.pressed.take() else {
             return false;
         };
+        if matches!(self.input.drag, Some(Drag::Pin { has_moved: false, .. })) {
+            // A pin that never moved was clicked.
+            self.input.drag = None;
+        }
         if self.input.drag.is_some() {
             self.finish_drag();
+            self.shell.pressed_task = None;
             self.refresh_pointer_focus();
             return true;
         }

@@ -8,7 +8,7 @@ use smithay::{
 };
 
 use crate::{
-    action::{Action, PinPlace, PowerCommand},
+    action::{Action, PinPlace, PowerCommand, WindowId},
     apps::{App, AppList, Category},
     config::home_folder,
     files::{picture_for, recent_files},
@@ -17,7 +17,7 @@ use crate::{
     ui::{
         menu::{Anchor, MenuIcon, MenuItem, MenuStyle},
         start::{StartApp, StartLink, StartMenu, StartPart, Step},
-        taskbar::TaskPin,
+        taskbar::{TaskPin, TaskbarPart},
         theme::Look,
     },
 };
@@ -190,7 +190,67 @@ impl Rwm {
             .collect()
     }
 
-    fn pin_item(&self, place: PinPlace, app: &str) -> MenuItem {
+    /// Returns the id of the program a taskbar window button belongs to.
+    pub fn app_of_window(&self, window: WindowId) -> Option<String> {
+        let managed = self.windows.get(window)?;
+        self.shell.apps.for_window(&managed.app_id).map(|app| app.id.clone())
+    }
+
+    /// Returns the pinned program a pin or a window button stands for.
+    pub fn pinned_app_at(&self, part: TaskbarPart) -> Option<String> {
+        let app = match part {
+            TaskbarPart::Pin(index) => self.taskbar_pins().into_iter().nth(index).map(|pin| pin.id),
+            TaskbarPart::Task(window) => self.app_of_window(window),
+            _ => None,
+        }?;
+        self.pinned(PinPlace::Taskbar).contains(&app).then_some(app)
+    }
+
+    /// Returns the taskbar buttons in order, where a running pinned program keeps the place of its pin.
+    pub fn taskbar_order(&self, pins: &[TaskPin]) -> Vec<TaskbarPart> {
+        let windows: Vec<(WindowId, Option<String>)> = self
+            .windows
+            .taskbar()
+            .map(|managed| (managed.id, self.app_of_window(managed.id)))
+            .collect();
+        let every_window = windows.iter().map(|(window, _)| TaskbarPart::Task(*window));
+        if self.theme().look == Look::Classic {
+            return (0..pins.len()).map(TaskbarPart::Pin).chain(every_window).collect();
+        }
+        let mut order = Vec::new();
+        for app in self.pinned(PinPlace::Taskbar) {
+            let open: Vec<TaskbarPart> = windows
+                .iter()
+                .filter(|(_, owner)| owner.as_deref() == Some(app.as_str()))
+                .map(|(window, _)| TaskbarPart::Task(*window))
+                .collect();
+            if open.is_empty() {
+                order.extend(pins.iter().position(|pin| pin.id == app).map(TaskbarPart::Pin));
+            } else {
+                order.extend(open);
+            }
+        }
+        let rest: Vec<TaskbarPart> = every_window.filter(|part| !order.contains(part)).collect();
+        order.extend(rest);
+        order
+    }
+
+    /// Moves a pinned program to the place of another one while it is dragged, and keeps the change in memory.
+    pub fn move_pin_onto(&mut self, app: &str, target: &str) {
+        let mut pins = self.pinned(PinPlace::Taskbar);
+        let (Some(from), Some(to)) = (pins.iter().position(|pin| pin == app), pins.iter().position(|pin| pin == target)) else {
+            return;
+        };
+        if from == to {
+            return;
+        }
+        let moved = pins.remove(from);
+        pins.insert(to, moved);
+        self.config.taskbar_pins = Some(pins);
+        self.shell.needs_update = true;
+    }
+
+    pub(super) fn pin_item(&self, place: PinPlace, app: &str) -> MenuItem {
         let is_pinned = self.pinned(place).iter().any(|pin| pin == app);
         let label = match (place, is_pinned) {
             (PinPlace::Start, false) => "Pin to Start",

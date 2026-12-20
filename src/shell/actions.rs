@@ -181,16 +181,21 @@ impl Rwm {
         }
     }
 
+    /// Writes the settings to disk and tells the user when that fails.
+    pub fn save_config(&mut self) {
+        if let Err(error) = self.config.save() {
+            error!(%error, "Could not save the settings");
+            self.show_message("error", "Settings", &format!("The settings could not be saved.\n{error}"));
+        }
+    }
+
     /// Saves new settings and applies the ones that changed.
     pub fn apply_config(&mut self, config: Config) {
         if config == self.config {
             return;
         }
         let old = std::mem::replace(&mut self.config, config);
-        if let Err(error) = self.config.save() {
-            error!(%error, "Could not save the settings");
-            self.show_message("error", "Settings", &format!("The settings could not be saved.\n{error}"));
-        }
+        self.save_config();
         let theme = self.config.chosen_theme();
         let side = self.config.chosen_taskbar_side();
         if theme != self.theme() || side != self.shell.painter.taskbar_side {
