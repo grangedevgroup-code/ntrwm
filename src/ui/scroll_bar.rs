@@ -12,6 +12,17 @@ pub const WIDTH_PX: i32 = 16;
 /// Width of the newer bars while the pointer is elsewhere.
 const THIN_WIDTH_PX: i32 = 4;
 const MIN_THUMB_PX: i32 = 20;
+/// Space between the thin bar and the edge of the list.
+const THIN_GAP_PX: i32 = 2;
+/// Space around the thumb inside the wide bar.
+const THUMB_INSET_PX: i32 = 4;
+/// The arrow buttons take at most this share of a short bar.
+const BUTTON_SHARE: i32 = 3;
+const ELEVEN_CORNER_PX: i32 = 4;
+const GRIP_LINES: i32 = 3;
+const GRIP_LINE_WIDTH_PX: i32 = 7;
+/// Room a thumb needs above and below its grip.
+const GRIP_ROOM_PX: i32 = 20;
 const THUMB_OPACITY: u8 = 110;
 const HOT_THUMB_OPACITY: u8 = 200;
 const HOT_TRACK_OPACITY: u8 = 235;
@@ -67,7 +78,7 @@ impl ScrollBar {
     }
 
     fn button_px(&self) -> i32 {
-        WIDTH_PX.min(self.rect.size.h / 3)
+        WIDTH_PX.min(self.rect.size.h / BUTTON_SHARE)
     }
 
     /// Returns the area the thumb moves in between the arrow buttons.
@@ -167,18 +178,18 @@ impl ScrollBar {
     /// Draws the wide bar of the newer looks with arrows and a solid thumb.
     fn draw_wide(&self, canvas: &mut Canvas, look: Look) {
         let palette = canvas.palette;
-        let corner_px = if look == Look::Eleven { WIDTH_PX / 4 } else { 0 };
+        let corner_px = if look == Look::Eleven { ELEVEN_CORNER_PX } else { 0 };
         canvas.tint(self.rect, corner_px, palette.face, HOT_TRACK_OPACITY);
         canvas.arrow_vertical(center(self.up_button()), true, palette.disabled_text);
         canvas.arrow_vertical(center(self.down_button()), false, palette.disabled_text);
-        canvas.tint(inset(self.thumb(), 4), corner_px, palette.face_text, HOT_THUMB_OPACITY);
+        canvas.tint(inset(self.thumb(), THUMB_INSET_PX), corner_px, palette.face_text, HOT_THUMB_OPACITY);
     }
 
     /// Draws the thin line the newer looks show while the pointer is elsewhere.
     fn draw_thin(&self, canvas: &mut Canvas) {
         let thumb = self.thumb();
         let line = Rect::new(
-            (thumb.loc.x + thumb.size.w - THIN_WIDTH_PX - 2, thumb.loc.y).into(),
+            (thumb.loc.x + thumb.size.w - THIN_WIDTH_PX - THIN_GAP_PX, thumb.loc.y).into(),
             (THIN_WIDTH_PX, thumb.size.h).into(),
         );
         canvas.tint(line, THIN_WIDTH_PX / 2, canvas.palette.face_text, THUMB_OPACITY);
@@ -191,14 +202,14 @@ fn center(rect: Rect) -> Point<i32, Logical> {
 
 /// Draws the short lines in the middle of a Windows 7 thumb.
 fn draw_grip(canvas: &mut Canvas, thumb: Rect, color: Color) {
-    const LINES: i32 = 3;
-    if thumb.size.h < 4 * LINES + 8 {
+    if thumb.size.h < GRIP_ROOM_PX {
         return;
     }
     let middle = center(thumb);
-    for index in 0..LINES {
-        let y = middle.y - LINES + 2 * index;
-        canvas.fill(Rect::new((middle.x - 3, y).into(), (7, 1).into()), color);
+    for index in 0..GRIP_LINES {
+        let y = middle.y - GRIP_LINES + 2 * index;
+        let start = (middle.x - GRIP_LINE_WIDTH_PX / 2, y);
+        canvas.fill(Rect::new(start.into(), (GRIP_LINE_WIDTH_PX, canvas.line_px()).into()), color);
     }
 }
 

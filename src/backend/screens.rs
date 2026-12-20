@@ -56,13 +56,10 @@ use smithay::{
         presentation::Refresh,
     },
 };
-use smithay_drm_extras::{
-    display_info,
-    drm_scanner::{DrmScanEvent, DrmScanner},
-};
+use smithay_drm_extras::drm_scanner::{DrmScanEvent, DrmScanner};
 use tracing::{error, info, warn};
 
-use super::Backend;
+use super::{Backend, edid};
 use crate::{
     config::{Display, Pointer},
     gamma_control::GammaTables,
@@ -783,15 +780,15 @@ impl ScreenBackend {
         let saved = state.config.displays.get(&name).cloned();
         let drm_mode = choose_mode(connector.modes(), saved.as_ref()).ok_or("the screen has no modes")?;
         let mode = Mode::from(drm_mode);
-        let info = display_info::for_connector(device, connector.handle());
+        let identity = edid::for_connector(device, connector.handle()).unwrap_or_default();
         let size_mm = connector.size().unwrap_or((0, 0));
         let unknown = || "Unknown".to_owned();
         let properties = PhysicalProperties {
             size: (size_mm.0 as i32, size_mm.1 as i32).into(),
             subpixel: connector.subpixel().into(),
-            make: info.as_ref().and_then(|info| info.make()).unwrap_or_else(unknown),
-            model: info.as_ref().and_then(|info| info.model()).unwrap_or_else(unknown),
-            serial_number: info.as_ref().and_then(|info| info.serial()).unwrap_or_else(unknown),
+            make: identity.make.unwrap_or_else(unknown),
+            model: identity.model.unwrap_or_else(unknown),
+            serial_number: identity.serial.unwrap_or_else(unknown),
         };
         let output = Output::new(name.clone(), properties);
         for known in connector.modes() {

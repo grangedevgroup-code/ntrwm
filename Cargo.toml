@@ -23,7 +23,7 @@ smithay = { git = "https://github.com/Smithay/smithay", rev = "ac5991ed2ac4280bf
     "backend_drm", "backend_egl", "backend_gbm", "backend_libinput", "backend_session_libseat", "backend_udev", "backend_winit",
     "desktop", "renderer_gl", "renderer_multi", "use_system_lib", "wayland_frontend", "xwayland",
 ] }
-smithay-drm-extras = { git = "https://github.com/Smithay/smithay", rev = "ac5991ed2ac4280bf2af99003f21279dc7a9275f" }
+smithay-drm-extras = { git = "https://github.com/Smithay/smithay", rev = "ac5991ed2ac4280bf2af99003f21279dc7a9275f", default-features = false }
 toml = "1.2.3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt"] }

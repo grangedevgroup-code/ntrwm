@@ -31,7 +31,7 @@ remove() {
 install_arch_packages() {
     local packages=(
         base-devel pkgconf curl
-        libdisplay-info libinput libxkbcommon mesa pixman seatd systemd-libs wayland
+        libinput libxkbcommon mesa pixman seatd systemd-libs wayland
         xorg-xwayland xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr xdg-user-dirs xdg-utils
         pipewire wireplumber libpulse networkmanager bluez bluez-utils
         foot pcmanfm gvfs swaylock polkit-gnome
@@ -60,7 +60,7 @@ install_debian_packages() {
     sudo apt-get update
     sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         build-essential pkg-config curl ca-certificates \
-        libdisplay-info-dev libinput-dev libxkbcommon-dev libgbm-dev libegl-dev libpixman-1-dev libseat-dev libudev-dev libwayland-dev \
+        libinput-dev libxkbcommon-dev libgbm-dev libegl-dev libpixman-1-dev libseat-dev libudev-dev libwayland-dev \
         xwayland xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr xdg-user-dirs xdg-utils \
         pipewire pipewire-pulse wireplumber pulseaudio-utils network-manager bluez power-profiles-daemon \
         foot pcmanfm gvfs swaylock lxqt-policykit libglib2.0-bin \
@@ -70,7 +70,7 @@ install_debian_packages() {
 install_fedora_packages() {
     local packages=(
         gcc gcc-c++ make pkgconf-pkg-config curl
-        libdisplay-info-devel libinput-devel libxkbcommon-devel mesa-libgbm-devel mesa-libEGL-devel pixman-devel
+        libinput-devel libxkbcommon-devel mesa-libgbm-devel mesa-libEGL-devel pixman-devel
         libseat-devel systemd-devel wayland-devel
         xorg-x11-server-Xwayland xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr xdg-user-dirs xdg-utils
         pipewire pipewire-pulseaudio wireplumber pulseaudio-utils NetworkManager NetworkManager-wifi bluez

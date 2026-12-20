@@ -1,5 +1,6 @@
 //! Where the desktop is shown: on real screens, or in a window for testing.
 
+mod edid;
 mod nested;
 mod screens;
 

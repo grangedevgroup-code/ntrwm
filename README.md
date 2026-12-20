@@ -27,7 +27,7 @@ Or run `./install.sh` in a copy of this repository.
 
 The installer supports distributions with pacman, apt or dnf. It adds the packages ntrwm needs, builds it, installs the We10X icon theme, turns on the network, Bluetooth and power mode services, and adds ntrwm to the login screen. Run it again to update, or with `--remove` to uninstall.
 
-On other systems, install the libraries libdisplay-info, libinput, libxkbcommon, libseat, libudev, mesa (gbm and EGL) and wayland with their development files, and a current stable Rust. Then run `cargo build --release` and copy the files as the end of `install.sh` does.
+On other systems, install the libraries libinput, libxkbcommon, libseat, libudev, mesa (gbm and EGL) and wayland with their development files, and a current stable Rust. Then run `cargo build --release` and copy the files as the end of `install.sh` does.
 
 ## Try it in a window
 
