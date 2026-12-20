@@ -749,6 +749,7 @@ fn shortcut(modifiers: &ModifiersState, key: Keysym) -> Option<Action> {
         ((true, false, false, true), Keysym::s) => Action::Screenshot,
         ((true, false, false, true), Keysym::space) => Action::NextKeyboardLayout,
         ((false, true, false, false), Keysym::Escape) => Action::OpenStartMenu,
+        ((false, true, false, true), Keysym::Escape) => Action::ToggleSystemMonitor,
         ((false, true, true, false), Keysym::Delete) => Action::ShowShutDownDialog,
         ((false, true, true, false), Keysym::t) => Action::OpenTerminal,
         ((false, false, true, false), Keysym::F4) => Action::FocusedWindow(WindowCommand::Close),

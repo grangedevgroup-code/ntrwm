@@ -110,6 +110,7 @@ pub enum Action {
     SortDesktop(&'static str),
     SetIconSize(i32),
     ToggleDesktopIcons,
+    ToggleSystemMonitor,
     SetPinned {
         place: PinPlace,
         app: String,

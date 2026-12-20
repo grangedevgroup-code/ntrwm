@@ -194,6 +194,11 @@ impl Rwm {
             plain_item("Cascade Windows", Action::CascadeWindows),
             plain_item("Tile Windows", Action::TileWindows),
             plain_item("Show Desktop", Action::ShowDesktop),
+            MenuItem::new(
+                "System Monitor",
+                marked_if(self.config.desktop.show_system_monitor, MenuIcon::Check),
+                Action::ToggleSystemMonitor,
+            ),
             MenuItem::separator(),
             action_item("Settings", "settings", Action::ShowSettings),
         ];

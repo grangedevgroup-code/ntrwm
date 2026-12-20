@@ -40,6 +40,7 @@ use crate::{
         frame::FramePart,
         gallery::{Gallery, GalleryKind},
         level::LevelBar,
+        monitor::{MonitorExtras, SystemMonitor},
         overlays::{Notification, Tooltip},
         panel::Painter,
         start::StartMenu,
@@ -80,6 +81,7 @@ pub struct Shell {
     pub is_dialog_active: bool,
     pub taskbars: HashMap<String, Taskbar>,
     pub desktop: Desktop,
+    pub monitor: SystemMonitor,
     pub tooltip: Tooltip,
     /// Window pictures of Alt+Tab, Task View or a taskbar button.
     pub gallery: Option<Gallery>,
@@ -121,6 +123,7 @@ impl Shell {
             is_dialog_active: false,
             taskbars: HashMap::new(),
             desktop,
+            monitor: SystemMonitor::default(),
             tooltip: Tooltip::default(),
             gallery: None,
             notifications: Vec::new(),
@@ -224,6 +227,7 @@ impl Rwm {
             let area = self.work_area(output);
             has_changed |= self.shell.desktop.repaint(&painter, area, *scale);
             has_changed |= self.shell.desktop.repaint_box(&painter, *scale);
+            has_changed |= self.update_system_monitor(&painter, area, *scale);
         }
         has_changed |= self.update_notifications(&painter);
         has_changed |= self.update_flyout(&painter);
@@ -266,6 +270,18 @@ impl Rwm {
             desktop_icons: self.shell.desktop.panels().count(),
         };
         std::mem::replace(&mut self.shell.layout, layout) != layout
+    }
+
+    /// Paints the system monitor card while it is on and hides it otherwise.
+    fn update_system_monitor(&mut self, painter: &Painter, area: Rect, scale: f64) -> bool {
+        let Some(sample) = self.services.system_sample.as_deref() else {
+            return self.shell.monitor.hide();
+        };
+        let extras = MonitorExtras {
+            battery: self.services.battery,
+            connection: self.services.network.connection.clone(),
+        };
+        self.shell.monitor.repaint(painter, area, scale, sample, &extras)
     }
 
     fn update_taskbars(&mut self, painter: &Painter, outputs: &[(Output, Rect, f64)]) -> bool {

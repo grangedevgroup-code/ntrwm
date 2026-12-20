@@ -136,6 +136,10 @@ impl Rwm {
         self.change_desktop_settings(|desktop| desktop.show_icons = !desktop.show_icons);
     }
 
+    pub fn toggle_system_monitor(&mut self) {
+        self.change_desktop_settings(|desktop| desktop.show_system_monitor = !desktop.show_system_monitor);
+    }
+
     pub fn open_desktop_menu(&mut self, position: Point<i32, Logical>) {
         let desktop = &self.config.desktop;
         let mut view: Vec<MenuItem> = ICON_SIZES
@@ -148,6 +152,12 @@ impl Rwm {
             desktop.show_icons,
             MenuIcon::Check,
             Action::ToggleDesktopIcons,
+        ));
+        view.push(marked(
+            "Show system monitor",
+            desktop.show_system_monitor,
+            MenuIcon::Check,
+            Action::ToggleSystemMonitor,
         ));
         let sort = SORT_ORDERS
             .iter()

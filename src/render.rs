@@ -299,6 +299,7 @@ impl Rwm {
             self.add_windows(&mut scene);
         }
         scene.add_layer(output, Layer::Bottom);
+        scene.add_panel(self.shell.monitor.panel());
         scene.add_panel(self.shell.desktop.box_panel());
         for icon in self.shell.desktop.panels() {
             scene.add_panel(icon);

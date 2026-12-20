@@ -80,6 +80,7 @@ impl Rwm {
             Action::SortDesktop(order) => self.sort_desktop(order),
             Action::SetIconSize(icon_px) => self.set_icon_size(icon_px),
             Action::ToggleDesktopIcons => self.toggle_desktop_icons(),
+            Action::ToggleSystemMonitor => self.toggle_system_monitor(),
             Action::SetPinned { place, app, is_pinned } => self.set_pinned(place, app, is_pinned),
             action => self.perform_setting(action),
         }
@@ -203,6 +204,7 @@ impl Rwm {
         }
         if old.desktop != self.config.desktop {
             self.reload_desktop();
+            self.services.set_system_monitor(self.config.desktop.show_system_monitor);
         }
         if old.keyboard != self.config.keyboard {
             self.apply_keyboard_settings();
@@ -311,6 +313,7 @@ impl Rwm {
             } => self.wallpaper_loaded(output, path, size_px, &pixels),
             ServiceEvent::ScreenshotSaved(path) => self.notify("Screenshot saved", path.to_string_lossy().into_owned()),
             ServiceEvent::Failed(message) => self.notify("ntrwm", message),
+            ServiceEvent::System(sample) => self.services.take_system_sample(sample),
             ServiceEvent::SleepStarting => self.start_lock_program(),
             ServiceEvent::SleepEnded => {
                 self.clock_ticked();

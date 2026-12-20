@@ -104,6 +104,8 @@ pub struct Display {
 #[serde(default)]
 pub struct DesktopSettings {
     pub show_icons: bool,
+    /// Shows the system monitor card in the top right corner.
+    pub show_system_monitor: bool,
     pub icon_px: i32,
     /// One of name, size, type and date.
     pub sort_by: String,
@@ -113,6 +115,7 @@ impl Default for DesktopSettings {
     fn default() -> Self {
         Self {
             show_icons: true,
+            show_system_monitor: false,
             icon_px: 40,
             sort_by: "name".to_owned(),
         }

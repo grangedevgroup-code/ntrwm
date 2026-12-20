@@ -29,6 +29,7 @@ mod screencopy;
 mod services;
 mod shell;
 mod state;
+mod system_info;
 mod tablet;
 mod toplevels;
 mod ui;
@@ -123,6 +124,7 @@ fn run(mode: Mode) -> Result<(), Box<dyn std::error::Error>> {
     let display: Display<Rwm> = Display::new()?;
     let (services, service_events) = Services::start();
     let mut state = Rwm::new(display, event_loop.handle(), event_loop.get_signal(), Config::load(), services)?;
+    state.services.set_system_monitor(state.config.desktop.show_system_monitor);
     event_loop.handle().insert_source(service_events, |event, (), state| {
         if let Event::Msg(event) = event {
             state.handle_service_event(event);

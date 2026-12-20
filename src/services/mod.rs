@@ -31,7 +31,10 @@ use self::{
     battery::Battery, bluetooth::Bluetooth, network::Network, notifications::NotificationBus, power::PowerBus, power_mode::PowerMode,
     tray::TrayCommand,
 };
-use crate::ui::overlays::Notification;
+use crate::{
+    system_info::{self, SystemSample},
+    ui::overlays::Notification,
+};
 
 /// Time a program has to report or change a setting.
 const QUICK_ANSWER: Duration = Duration::from_secs(5);
@@ -72,6 +75,8 @@ pub enum ServiceEvent {
     ScreenshotSaved(PathBuf),
     /// Text for the user about something that did not work.
     Failed(String),
+    /// A new reading for the system monitor.
+    System(Box<SystemSample>),
     SleepStarting,
     SleepEnded,
 }
@@ -97,6 +102,10 @@ pub struct Services {
     pub network: Network,
     pub battery: Option<Battery>,
     pub tray: Vec<TrayItem>,
+    /// The newest reading for the system monitor while it is on.
+    pub system_sample: Option<Box<SystemSample>>,
+    /// Stops the system monitor readings when dropped.
+    monitor_stop: Option<mpsc::Sender<()>>,
     events: Sender<ServiceEvent>,
     tasks: mpsc::Sender<Task>,
     tray_commands: Option<mpsc::Sender<TrayCommand>>,
@@ -124,6 +133,8 @@ impl Services {
             network: Network::default(),
             battery: battery::read(),
             tray: Vec::new(),
+            system_sample: None,
+            monitor_stop: None,
             tasks,
             tray_commands: session.clone().and_then(|session| tray::start(session, events.clone())),
             notifications: session.and_then(|session| NotificationBus::start(session, events.clone())),
@@ -142,6 +153,28 @@ impl Services {
     fn run(&self, task: impl FnOnce(&Sender<ServiceEvent>) + Send + 'static) {
         if self.tasks.send(Box::new(task)).is_err() {
             warn!("The service thread has stopped");
+        }
+    }
+
+    /// Starts or stops the readings of the system monitor.
+    pub fn set_system_monitor(&mut self, is_on: bool) {
+        if is_on == self.monitor_stop.is_some() {
+            return;
+        }
+        if is_on {
+            let (stop, stopped) = mpsc::channel();
+            self.monitor_stop = Some(stop);
+            self.run_alone("system-monitor", move |events| system_info::run(&stopped, events));
+        } else {
+            self.monitor_stop = None;
+            self.system_sample = None;
+        }
+    }
+
+    /// Keeps a reading unless the monitor was turned off after it was taken.
+    pub fn take_system_sample(&mut self, sample: Box<SystemSample>) {
+        if self.monitor_stop.is_some() {
+            self.system_sample = Some(sample);
         }
     }
 
