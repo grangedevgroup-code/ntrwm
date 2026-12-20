@@ -1,8 +1,21 @@
 # ntrwm
 
-A Wayland window manager written in Rust with a complete desktop built in. It can look like five generations of Windows, from 95 to 11, each in light and dark, and needs no configuration.
+A Wayland window manager written in Rust with a complete desktop built in. It can look like five generations of Windows, from 95 to 11, or like Cinnamon, each in light and dark, and needs no configuration.
 
 One process draws the windows, taskbar, Start menu, desktop icons, dialogs and notifications. When nothing on the screen changes, it does no work.
+
+![ntrwm in the Windows 11 style, light theme, with the Start menu open](docs/screenshots/11-light.png)
+
+## Screenshots
+
+| Style | Light | Dark |
+| --- | --- | --- |
+| Classic 95 | ![Classic 95 style, light](docs/screenshots/classic-light.png) | ![Classic 95 style, dark](docs/screenshots/classic-dark.png) |
+| Windows 7 | ![Windows 7 style, light](docs/screenshots/7-light.png) | ![Windows 7 style, dark](docs/screenshots/7-dark.png) |
+| Windows 8 | ![Windows 8 style, light](docs/screenshots/8-light.png) | ![Windows 8 style, dark](docs/screenshots/8-dark.png) |
+| Windows 10 | ![Windows 10 style, light](docs/screenshots/10-light.png) | ![Windows 10 style, dark](docs/screenshots/10-dark.png) |
+| Windows 11 | ![Windows 11 style, light](docs/screenshots/11-light.png) | ![Windows 11 style, dark](docs/screenshots/11-dark.png) |
+| Cinnamon | ![Cinnamon style, light](docs/screenshots/cinnamon-light.png) | ![Cinnamon style, dark](docs/screenshots/cinnamon-dark.png) |
 
 ## Install
 
@@ -24,7 +37,7 @@ ntrwm --nested
 
 ## What is included
 
-- Five styles, each with its own Start menu, taskbar, window frames and dialogs. Change them at any time
+- Six styles, each with its own Start menu, taskbar, window frames and dialogs. Change them at any time
 - Taskbar on any side of the screen, with pinned programs
 - Tray panel with Wi-Fi, Bluetooth, sound devices, volume, microphone, brightness, power mode, clipboard history, notifications and a calendar
 - A switch that blocks sleep and screen locking
