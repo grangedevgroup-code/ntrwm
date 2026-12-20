@@ -64,8 +64,8 @@ struct DesktopIcon {
 
 /// Color of the box around an icon that is in use.
 const SELECTED_CELL: Color = Color(0x7FBCEF);
-/// Where copies of a label are drawn in black behind it.
-const LABEL_SHADOW_PX: [(i32, i32); 3] = [(1, 1), (0, 1), (0, 2)];
+/// Offsets and opacities of the soft black copies drawn behind a label.
+const LABEL_SHADOW: [((i32, i32), u8); 3] = [((1, 1), 210), ((2, 2), 70), ((0, 1), 60)];
 const BOX_OPACITY: u8 = 70;
 
 /// How a click changes the icons that are selected.
@@ -382,9 +382,9 @@ impl Desktop {
                     if has_bar {
                         canvas.fill(label, palette.selection);
                     } else {
-                        for offset in LABEL_SHADOW_PX {
+                        for (offset, opacity) in LABEL_SHADOW {
                             let shadow = Rect::new(label.loc + Point::from(offset), label.size);
-                            canvas.text(line, shadow, TextStyle::new(Color(0)).aligned(Align::Center));
+                            canvas.text(line, shadow, TextStyle::new(Color(0)).aligned(Align::Center).faded(opacity));
                         }
                     }
                     let color = if has_bar { palette.selection_text } else { palette.desktop_text };

@@ -51,6 +51,8 @@ pub struct TextStyle {
     pub align: Align,
     /// Height of the letters, or None for the size of the look.
     pub size_px: Option<f32>,
+    /// How solid the letters are, from 0 to 255.
+    pub opacity: u8,
 }
 
 impl TextStyle {
@@ -60,7 +62,12 @@ impl TextStyle {
             weight: Weight::Regular,
             align: Align::Left,
             size_px: None,
+            opacity: u8::MAX,
         }
+    }
+
+    pub fn faded(self, opacity: u8) -> Self {
+        Self { opacity, ..self }
     }
 
     pub fn bold(self) -> Self {
@@ -469,7 +476,12 @@ impl Canvas {
             for (index, coverage) in glyph.coverage.iter().enumerate().filter(|(_, coverage)| **coverage > 0) {
                 let x = pixel_x + glyph.left + (index % glyph.width) as i32;
                 let y = baseline - glyph.top + (index / glyph.width) as i32;
-                self.blend(x, y, style.color, u32::from(*coverage));
+                self.blend(
+                    x,
+                    y,
+                    style.color,
+                    u32::from(*coverage) * u32::from(style.opacity) / u32::from(u8::MAX),
+                );
             }
             pen_x += fonts.advance(character, style.weight, font_px);
         }

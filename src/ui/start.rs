@@ -858,7 +858,12 @@ fn draw_part(canvas: &mut Canvas, painter: &Painter, look: Look, model: &StartMo
             Entry::Header(_) => return,
         },
         StartPart::Pin(index) => (model.pins[index].name.as_str(), Picture::App(&model.pins[index].icon)),
-        StartPart::Link(index) => (model.links[index].label.as_str(), Picture::BuiltIn(model.links[index].icon)),
+        StartPart::Link(index) => {
+            let icon = model.links[index].icon;
+            let is_icon_only = rect.size.w <= RAIL_PX;
+            let picture = if is_icon_only { rail_glyph(icon) } else { icon };
+            (model.links[index].label.as_str(), Picture::BuiltIn(picture))
+        }
         StartPart::Recent(index) => (model.recent[index].label.as_str(), Picture::BuiltIn(model.recent[index].icon)),
         StartPart::User => (model.user.as_str(), Picture::BuiltIn("user")),
         StartPart::Power if look == Look::Seven => {
@@ -891,6 +896,16 @@ fn draw_part(canvas: &mut Canvas, painter: &Painter, look: Look, model: &StartMo
         let start = margin + icon_px + 10;
         let area = Rect::new(rect.loc + Point::from((start, 0)), (rect.size.w - start - 4, rect.size.h).into());
         canvas.text(label, area, TextStyle::new(text));
+    }
+}
+
+/// Returns the one-color line icon a narrow rail shows instead of a colored picture.
+fn rail_glyph(icon: &'static str) -> &'static str {
+    match icon {
+        "documents" => "glyph-documents",
+        "pictures" => "glyph-pictures",
+        "settings" => "glyph-settings",
+        _ => icon,
     }
 }
 
@@ -952,7 +967,10 @@ fn draw_tile(canvas: &mut Canvas, painter: &Painter, look: Look, app: &StartApp,
             canvas.fill(tile, TILE_COLORS[index % TILE_COLORS.len()]);
             text = palette.desktop_text;
         }
-        Look::Ten => canvas.tint(tile, 0, palette.tile, 200),
+        Look::Ten => {
+            canvas.fill(tile, palette.selection);
+            text = palette.selection_text;
+        }
         _ => {}
     }
     if is_hovered && look == Look::Eleven {
