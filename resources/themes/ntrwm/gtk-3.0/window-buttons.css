@@ -1,0 +1,24 @@
+/* Window buttons in the style of the desktop. */
+button.titlebutton {
+  min-width: 46px;
+  min-height: 30px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  text-shadow: none;
+  -gtk-icon-shadow: none;
+}
+
+button.titlebutton:hover { background-color: alpha(currentColor, 0.1); }
+button.titlebutton:active { background-color: alpha(currentColor, 0.2); }
+
+button.titlebutton.close:hover { color: white; background-color: #e81123; }
+button.titlebutton.close:active { color: white; background-color: #b40f1d; }
+
+button.titlebutton.minimize { -gtk-icon-source: -gtk-recolor(url("minimize-symbolic.svg")); }
+button.titlebutton.maximize { -gtk-icon-source: -gtk-recolor(url("maximize-symbolic.svg")); }
+.maximized button.titlebutton.maximize { -gtk-icon-source: -gtk-recolor(url("restore-symbolic.svg")); }
+button.titlebutton.close { -gtk-icon-source: -gtk-recolor(url("close-symbolic.svg")); }

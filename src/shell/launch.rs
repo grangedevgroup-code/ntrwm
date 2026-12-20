@@ -310,16 +310,23 @@ impl Rwm {
         let is_dark = self.theme().kind == ThemeKind::Dark;
         let scheme = if is_dark { "prefer-dark" } else { "prefer-light" };
         let icon_theme = if is_dark { "We10X-dark" } else { "We10X" };
+        let (own_theme, standard_theme) = if is_dark {
+            ("ntrwm-dark", "Adwaita-dark")
+        } else {
+            ("ntrwm", "Adwaita")
+        };
+        let is_installed = |folder: &str, name: &str| data_folders().iter().any(|data| data.join(folder).join(name).is_dir());
+        let window_theme = if is_installed("themes", own_theme) {
+            own_theme
+        } else {
+            standard_theme
+        };
         let mut settings = vec![
             ("org.gnome.desktop.interface", "color-scheme", scheme),
-            (
-                "org.gnome.desktop.interface",
-                "gtk-theme",
-                if is_dark { "Adwaita-dark" } else { "Adwaita" },
-            ),
+            ("org.gnome.desktop.interface", "gtk-theme", window_theme),
             ("org.gnome.desktop.wm.preferences", "button-layout", "icon:minimize,maximize,close"),
         ];
-        if data_folders().iter().any(|folder| folder.join("icons").join(icon_theme).is_dir()) {
+        if is_installed("icons", icon_theme) {
             settings.push(("org.gnome.desktop.interface", "icon-theme", icon_theme));
         }
         for (schema, key, value) in settings {

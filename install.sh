@@ -22,7 +22,9 @@ clean_up() {
 
 remove() {
     sudo rm -f /usr/local/bin/ntrwm /usr/local/bin/ntrwm-session \
-        /usr/share/wayland-sessions/ntrwm.desktop /usr/share/xdg-desktop-portal/ntrwm-portals.conf
+        /usr/share/wayland-sessions/ntrwm.desktop /usr/share/xdg-desktop-portal/ntrwm-portals.conf \
+        /usr/share/applications/ntrwm-mimeapps.list
+    sudo rm -rf /usr/share/themes/ntrwm /usr/share/themes/ntrwm-dark
     echo "ntrwm was removed. Your settings in ~/.config/ntrwm, the icons and the installed packages were kept."
 }
 
@@ -171,6 +173,8 @@ main() {
     sudo install -Dm644 session/ntrwm.desktop /usr/share/wayland-sessions/ntrwm.desktop
     sudo install -Dm644 session/ntrwm-portals.conf /usr/share/xdg-desktop-portal/ntrwm-portals.conf
     sudo install -Dm644 session/ntrwm-mimeapps.list /usr/share/applications/ntrwm-mimeapps.list
+    sudo mkdir -p /usr/share/themes
+    sudo cp -r resources/themes/ntrwm resources/themes/ntrwm-dark /usr/share/themes/
     install_icons
     start_services
     xdg-user-dirs-update
