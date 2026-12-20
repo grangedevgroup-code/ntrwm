@@ -64,8 +64,18 @@ struct DesktopIcon {
 
 /// Color of the box around an icon that is in use.
 const SELECTED_CELL: Color = Color(0x7FBCEF);
-/// Offsets and opacities of the soft black copies drawn behind a label.
-const LABEL_SHADOW: [((i32, i32), u8); 3] = [((1, 1), 210), ((2, 2), 70), ((0, 1), 60)];
+/// Offsets and opacities of the black copies that blur into a soft shadow under a label.
+const LABEL_SHADOW: [((i32, i32), u8); 9] = [
+    ((1, 1), 90),
+    ((0, 1), 45),
+    ((2, 1), 45),
+    ((1, 0), 45),
+    ((1, 2), 45),
+    ((0, 0), 20),
+    ((2, 0), 20),
+    ((0, 2), 20),
+    ((2, 2), 20),
+];
 const BOX_OPACITY: u8 = 70;
 
 /// How a click changes the icons that are selected.
