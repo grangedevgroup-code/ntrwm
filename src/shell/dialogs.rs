@@ -1,14 +1,18 @@
 //! The dialogs of the desktop and what their buttons do.
 
-use std::{fs, io, path::PathBuf};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 use smithay::{input::keyboard::Keysym, output::Mode};
 
 use crate::{
-    action::{Action, PowerCommand},
+    action::{Action, NewItem, PowerCommand},
     agenda::{Event, parse_time},
     clock::{self, CalendarView, Day},
     config::{Config, home_folder},
+    files::picture_for,
     state::Rwm,
     ui::{
         dialog::{Control, Dialog, DialogEvent, Widget},
@@ -126,6 +130,7 @@ pub enum DialogKind {
     Settings(SettingsChoices),
     WifiPassword(String),
     Rename(PathBuf),
+    New(NewItem),
     Shortcut,
     Event(Event),
     EmptyTrash,
@@ -256,15 +261,25 @@ impl Rwm {
     }
 
     pub fn ask_file_name(&mut self, path: PathBuf) {
-        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let picture = picture_for(&path);
+        self.open_name_dialog("Rename", picture, &path, DialogKind::Rename(path.clone()));
+    }
+
+    pub fn ask_new_name(&mut self, new: NewItem, suggested: &Path) {
+        let picture = if new == NewItem::Folder { "folder" } else { picture_for(suggested) };
+        self.open_name_dialog("New", picture, suggested, DialogKind::New(new));
+    }
+
+    fn open_name_dialog(&mut self, title: &str, picture: &'static str, path: &Path, kind: DialogKind) {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
         let controls = vec![
-            icon(crate::files::picture_for(&path)),
+            icon(picture),
             label("Type a name:", (62, 14), (290, 20)),
             Control::new(Widget::text(&name), (62, 40), (290, 24)),
             button("OK", (178, 80)),
             button("Cancel", (268, 80)),
         ];
-        self.open_dialog(DialogKind::Rename(path), "Rename", "file", (366, 118), controls);
+        self.open_dialog(kind, title, "file", (366, 118), controls);
     }
 
     pub fn ask_shortcut(&mut self) {
@@ -468,6 +483,13 @@ impl Rwm {
                     Err(problem) => self.show_message("error", "Rename", &problem),
                 }
             }
+            DialogKind::New(new) if control == rename::OK => {
+                let (new, name) = (new.clone(), dialog.text(rename::NAME).trim().to_owned());
+                match self.create_named_item(&new, &name) {
+                    Ok(()) => self.close_dialog(),
+                    Err(problem) => self.show_message("error", "New", &problem),
+                }
+            }
             DialogKind::Shortcut if control == rename::OK => {
                 let target = dialog.text(rename::NAME).trim().to_owned();
                 match self.create_shortcut(&target) {
@@ -496,6 +518,7 @@ impl Rwm {
             | DialogKind::ShutDown
             | DialogKind::WifiPassword(_)
             | DialogKind::Rename(_)
+            | DialogKind::New(_)
             | DialogKind::Shortcut
             | DialogKind::Event(_)
             | DialogKind::EmptyTrash

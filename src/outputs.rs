@@ -22,6 +22,7 @@ impl Rwm {
 
     /// Adapts everything to new screen sizes, positions or scales.
     pub fn outputs_changed(&mut self) {
+        self.update_x11_scale();
         self.close_gaps_between_outputs();
         let outputs: Vec<Output> = self.space.outputs().cloned().collect();
         for output in &outputs {

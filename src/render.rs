@@ -372,12 +372,7 @@ impl Rwm {
             CursorImageStatus::Named(icon) => {
                 let picture = self.cursors.picture(icon, scene.scale, &self.shell.painter.icons);
                 let corner = position.to_i32_round::<i32>() - picture.hotspot;
-                // The picture already has the right number of pixels, so its size is divided by the scale.
-                let pixels = (picture.image.width as i32, picture.image.height as i32);
-                let size = Point::<i32, Physical>::from(pixels)
-                    .to_f64()
-                    .to_logical(scene.scale)
-                    .to_i32_round::<i32>();
+                let pixels = (scaled(picture.size.w, scene.scale), scaled(picture.size.h, scene.scale));
                 let source = Rectangle::from_size((f64::from(pixels.0), f64::from(pixels.1)).into());
                 let element = MemoryRenderBufferRenderElement::from_buffer(
                     scene.renderer,
@@ -385,7 +380,7 @@ impl Rwm {
                     &picture.buffer,
                     None,
                     Some(source),
-                    Some((size.x, size.y).into()),
+                    Some(picture.size),
                     Kind::Cursor,
                 );
                 scene.elements.extend(element.ok().map(ScreenElement::from));

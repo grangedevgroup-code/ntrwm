@@ -5,20 +5,25 @@ use std::{collections::HashMap, env, fs};
 use smithay::{
     backend::{allocator::Fourcc, renderer::element::memory::MemoryRenderBuffer},
     input::pointer::{CursorIcon, CursorImageStatus},
-    utils::{Physical, Point, Transform},
+    utils::{Logical, Physical, Point, Size, Transform},
 };
 use xcursor::{
     CursorTheme,
     parser::{Image, parse_xcursor},
 };
 
-use crate::ui::icons::{Bitmap, Icons};
+use crate::ui::{
+    canvas::scaled,
+    icons::{Bitmap, Icons},
+};
 
-const DEFAULT_SIZE_PX: u32 = 24;
+pub const DEFAULT_SIZE_PX: u32 = 24;
 
 #[derive(Clone)]
 pub struct CursorPicture {
     pub buffer: MemoryRenderBuffer,
+    /// Size of the buffer on screen.
+    pub size: Size<i32, Logical>,
     pub hotspot: Point<i32, Physical>,
     /// The picture as bytes, kept for X11 which needs a copy.
     pub image: Image,
@@ -30,7 +35,7 @@ pub struct Cursors {
     pub desktop_icon: Option<CursorIcon>,
     theme: CursorTheme,
     size_px: u32,
-    pictures: HashMap<(CursorIcon, u32), CursorPicture>,
+    pictures: HashMap<(CursorIcon, u64), CursorPicture>,
 }
 
 impl Cursors {
@@ -48,18 +53,19 @@ impl Cursors {
 
     pub fn picture(&mut self, icon: CursorIcon, scale: f64, icons: &Icons) -> CursorPicture {
         let size_px = (f64::from(self.size_px) * scale).round() as u32;
-        if let Some(picture) = self.pictures.get(&(icon, size_px)) {
+        if let Some(picture) = self.pictures.get(&(icon, scale.to_bits())) {
             return picture.clone();
         }
         let image = self.load_image(icon, size_px).unwrap_or_else(|| built_in_arrow(icons, size_px));
-        let size = (image.width as i32, image.height as i32);
-        let buffer = MemoryRenderBuffer::from_slice(&image.pixels_rgba, Fourcc::Abgr8888, size, 1, Transform::Normal, None);
+        let (size, pixels, buffer_size) = padded(&image, scale);
+        let buffer = MemoryRenderBuffer::from_slice(&pixels, Fourcc::Abgr8888, buffer_size, 1, Transform::Normal, None);
         let picture = CursorPicture {
             buffer,
+            size,
             hotspot: (image.xhot as i32, image.yhot as i32).into(),
             image,
         };
-        self.pictures.insert((icon, size_px), picture.clone());
+        self.pictures.insert((icon, scale.to_bits()), picture.clone());
         picture
     }
 
@@ -71,6 +77,22 @@ impl Cursors {
         let images = parse_xcursor(&fs::read(path).ok()?)?;
         images.into_iter().min_by_key(|image| image.size.abs_diff(size_px))
     }
+}
+
+/// Adds empty pixels to the right and below until the picture fills whole desktop pixels, so it is never stretched.
+fn padded(image: &Image, scale: f64) -> (Size<i32, Logical>, Vec<u8>, (i32, i32)) {
+    const PIXEL_BYTES: usize = 4;
+    let whole = |length: u32| (f64::from(length) / scale).ceil() as i32;
+    let size = Size::from((whole(image.width), whole(image.height)));
+    let buffer_size = (scaled(size.w, scale), scaled(size.h, scale));
+    let row_bytes = buffer_size.0 as usize * PIXEL_BYTES;
+    let mut pixels = Vec::with_capacity(row_bytes * buffer_size.1 as usize);
+    for row in image.pixels_rgba.chunks_exact(image.width.max(1) as usize * PIXEL_BYTES) {
+        pixels.extend_from_slice(row);
+        pixels.resize(pixels.len().next_multiple_of(row_bytes), 0);
+    }
+    pixels.resize(row_bytes * buffer_size.1 as usize, 0);
+    (size, pixels, buffer_size)
 }
 
 fn built_in_arrow(icons: &Icons, size_px: u32) -> Image {
@@ -88,5 +110,21 @@ fn built_in_arrow(icons: &Icons, size_px: u32) -> Image {
         delay: 0,
         pixels_rgba,
         pixels_argb: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pictures_fill_whole_desktop_pixels() {
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            let image = built_in_arrow(&Icons::default(), 32);
+            let (size, pixels, (width, height)) = padded(&image, scale);
+            assert!(width >= 32 && height >= 32);
+            assert_eq!((width, height), (scaled(size.w, scale), scaled(size.h, scale)));
+            assert_eq!(pixels.len(), (width * height * 4) as usize);
+        }
     }
 }

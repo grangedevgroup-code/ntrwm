@@ -26,6 +26,7 @@ mod shell;
 mod state;
 mod ui;
 mod windows;
+mod x11_scale;
 mod xwayland;
 
 use std::{env, process::ExitCode};

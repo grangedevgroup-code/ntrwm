@@ -19,7 +19,7 @@ use crate::{
     clock,
     config::{DesktopSettings, home_folder},
     files::{self, COPIED_FILES_TYPE, CopiedFiles, FILE_LIST_TYPE, file_type_for, free_path, picture_for, size_label},
-    new_files::{self, FileGroup, GROUPS},
+    new_files::{self, FileGroup, FileType, GROUPS},
     services::ServiceEvent,
     state::Rwm,
     ui::{
@@ -32,6 +32,21 @@ const ICON_SIZES: [(&str, i32); 3] = [("Large icons", 64), ("Medium icons", 48),
 const SORT_ORDERS: [(&str, &str); 4] = [("Name", "name"), ("Size", "size"), ("Item type", "type"), ("Date modified", "date")];
 const MAX_OPEN_WITH: usize = 10;
 const MAX_TEMPLATES: usize = 20;
+
+fn file_type_named(extension: &str) -> Option<&'static FileType> {
+    new_files::all().find(|file_type| file_type.extension == extension)
+}
+
+/// Creates a file or folder. An existing one is never replaced.
+fn write_item(new: &NewItem, path: &Path) -> io::Result<()> {
+    match new {
+        NewItem::Folder => fs::create_dir(path),
+        NewItem::TextDocument => files::create_file(path),
+        NewItem::File(extension) => file_type_named(extension).ok_or(io::ErrorKind::NotFound)?.create(path),
+        NewItem::FromTemplate(template) => files::copy_new(template, path),
+        NewItem::Shortcut => Err(io::ErrorKind::Unsupported.into()),
+    }
+}
 
 fn item(label: &str, icon: &'static str, action: Action) -> MenuItem {
     MenuItem::new(label, MenuIcon::BuiltIn(icon), action)
@@ -235,44 +250,36 @@ impl Rwm {
         });
     }
 
+    /// Asks for the name of a new item. Nothing is created until the user confirms it.
     pub fn create_item(&mut self, new: NewItem) {
-        let folder = desktop_folder();
-        let (path, created) = match new {
-            NewItem::Folder => {
-                let path = free_path(&folder, OsStr::new("New folder"));
-                let created = fs::create_dir(&path);
-                (path, created)
-            }
-            NewItem::TextDocument => {
-                let path = free_path(&folder, OsStr::new("New Text Document.txt"));
-                let created = files::create_file(&path);
-                (path, created)
-            }
+        let name = match &new {
+            NewItem::Folder => "New folder".to_owned(),
+            NewItem::TextDocument => "New Text Document.txt".to_owned(),
             NewItem::File(extension) => {
-                let Some(file_type) = new_files::all().find(|file_type| file_type.extension == extension) else {
+                let Some(file_type) = file_type_named(extension) else {
                     return;
                 };
-                let path = free_path(&folder, OsStr::new(&file_type.file_name()));
-                let created = file_type.create(&path);
-                (path, created)
+                file_type.file_name()
             }
+            NewItem::FromTemplate(template) => template.file_name().unwrap_or_default().to_string_lossy().into_owned(),
             NewItem::Shortcut => {
                 self.ask_shortcut();
                 return;
             }
-            NewItem::FromTemplate(template) => {
-                let path = free_path(&folder, template.file_name().unwrap_or_default());
-                let created = fs::copy(&template, &path).map(|_| ());
-                (path, created)
-            }
         };
-        match created {
-            Ok(()) => {
-                self.reload_desktop();
-                self.ask_file_name(path);
-            }
-            Err(error) => self.show_message("error", "New", &format!("The item could not be created.\n{error}")),
-        }
+        let path = free_path(&desktop_folder(), OsStr::new(&name));
+        self.ask_new_name(new, &path);
+    }
+
+    /// Creates an item with the name the user typed. Returns the problem if there is one.
+    pub fn create_named_item(&mut self, new: &NewItem, name: &str) -> Result<(), String> {
+        files::check_name(name)?;
+        write_item(new, &desktop_folder().join(name)).map_err(|error| match error.kind() {
+            io::ErrorKind::AlreadyExists => "Something else already has this name.".to_owned(),
+            _ => format!("The item could not be created. {error}"),
+        })?;
+        self.reload_desktop();
+        Ok(())
     }
 
     /// Creates a link to a file, a folder or a web address. Returns the problem if there is one.
@@ -351,5 +358,33 @@ impl Rwm {
         };
         app.command.push(path.to_string_lossy().into_owned());
         self.start_app(&app);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_items_never_replace_existing_files() {
+        let folder = std::env::temp_dir().join(format!("ntrwm-items-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let template = folder.join("letter.txt");
+        fs::write(&template, "Dear").unwrap();
+        let taken = folder.join("taken");
+        fs::write(&taken, "mine").unwrap();
+        let items = [
+            NewItem::Folder,
+            NewItem::TextDocument,
+            NewItem::File("md"),
+            NewItem::FromTemplate(template),
+        ];
+        for (index, new) in items.iter().enumerate() {
+            write_item(new, &folder.join(format!("item {index}"))).unwrap();
+            assert_eq!(write_item(new, &taken).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        }
+        assert_eq!(fs::read_to_string(&taken).unwrap(), "mine");
+        assert_eq!(fs::read_to_string(folder.join("item 3")).unwrap(), "Dear");
+        fs::remove_dir_all(folder).unwrap();
     }
 }

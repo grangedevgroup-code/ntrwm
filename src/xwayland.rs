@@ -5,10 +5,9 @@ use std::{os::unix::io::OwnedFd, process::Stdio};
 use smithay::{
     desktop::Window,
     input::pointer::CursorIcon,
-    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    reexports::wayland_server::{Client, protocol::wl_surface::WlSurface},
     utils::{Logical, Point, Rectangle, Size},
     wayland::{
-        compositor::CompositorHandler,
         selection::{
             SelectionTarget,
             data_device::{
@@ -36,7 +35,9 @@ const POPUP_LAYER: u8 = 200;
 
 #[derive(Default)]
 pub struct Xwayland {
-    wm: Option<X11Wm>,
+    pub wm: Option<X11Wm>,
+    /// The connection of Xwayland to this desktop.
+    pub client: Option<Client>,
     /// Number that X11 programs connect to.
     pub display_number: Option<u32>,
 }
@@ -90,16 +91,13 @@ impl Rwm {
             XWaylandEvent::Ready {
                 x11_socket,
                 display_number,
-            } => {
-                state.client_compositor_state(&client).set_client_scale(1.0);
-                match X11Wm::start_wm(state.handle.clone(), &state.display, x11_socket, client.clone()) {
-                    Ok(wm) => state.xwayland_ready(wm, display_number),
-                    Err(error) => {
-                        error!(%error, "Could not manage X11 windows");
-                        state.session_ready();
-                    }
+            } => match X11Wm::start_wm(state.handle.clone(), &state.display, x11_socket, client.clone()) {
+                Ok(wm) => state.xwayland_ready(wm, display_number, client.clone()),
+                Err(error) => {
+                    error!(%error, "Could not manage X11 windows");
+                    state.session_ready();
                 }
-            }
+            },
             XWaylandEvent::Error => {
                 error!("Xwayland stopped while starting");
                 state.session_ready();
@@ -110,16 +108,24 @@ impl Rwm {
         }
     }
 
-    fn xwayland_ready(&mut self, mut wm: X11Wm, display_number: u32) {
-        let picture = self.cursors.picture(CursorIcon::Default, 1.0, &self.shell.painter.icons);
-        let size = Size::from((picture.image.width as u16, picture.image.height as u16));
-        let hotspot = Point::from((picture.image.xhot as u16, picture.image.yhot as u16));
-        if let Err(error) = wm.set_cursor(&picture.image.pixels_rgba, size, hotspot) {
-            warn!(%error, "Could not set the X11 pointer picture");
-        }
+    fn xwayland_ready(&mut self, wm: X11Wm, display_number: u32, client: Client) {
         self.xwayland.wm = Some(wm);
         self.xwayland.display_number = Some(display_number);
+        self.prepare_x11_scale(&client);
+        self.xwayland.client = Some(client);
         self.session_ready();
+    }
+
+    /// Sets the pointer that X11 programs show until they choose one.
+    pub fn set_x11_pointer(&mut self, scale: f64) {
+        let picture = self.cursors.picture(CursorIcon::Default, scale, &self.shell.painter.icons);
+        let size = Size::from((picture.image.width as u16, picture.image.height as u16));
+        let hotspot = Point::from((picture.image.xhot as u16, picture.image.yhot as u16));
+        if let Some(wm) = &mut self.xwayland.wm
+            && let Err(error) = wm.set_cursor(&picture.image.pixels_rgba, size, hotspot)
+        {
+            warn!(%error, "Could not set the X11 pointer picture");
+        }
     }
 
     fn x11_window_id(&self, surface: &X11Surface) -> Option<u64> {

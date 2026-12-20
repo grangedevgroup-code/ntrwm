@@ -9,8 +9,12 @@ use std::{
     sync::OnceLock,
 };
 
+use image::{
+    RgbaImage,
+    imageops::{self, FilterType},
+};
 use resvg::{
-    tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform},
+    tiny_skia::{IntSize, Pixmap, PixmapPaint, Transform},
     usvg::{Options, Resolvers, Tree},
 };
 use tracing::debug;
@@ -109,7 +113,6 @@ const BUILT_IN: &[(&str, &[u8])] = built_in_icons![
     "properties",
     "new-folder",
     "new-file",
-    "start-grid",
     "forward",
     "monitor",
     "night-light",
@@ -207,7 +210,6 @@ const SYMBOLS: &[&str] = &[
     "wifi-good",
     "wifi-weak",
     "lock",
-    "start-grid",
     "forward",
     "monitor",
     "night-light",
@@ -320,7 +322,7 @@ impl Icons {
         if name.is_empty() {
             return None;
         }
-        self.cached(name, size_px, || load_file(&find_icon(name, self.theme.get())?, size_px))
+        self.cached(name, size_px, || load_file(&find_icon(name, self.theme.get(), size_px)?, size_px))
     }
 
     fn cached(&self, name: &str, size_px: i32, load: impl FnOnce() -> Option<Bitmap>) -> Option<Rc<Bitmap>> {
@@ -360,10 +362,17 @@ pub fn data_folders() -> Vec<PathBuf> {
     folders
 }
 
+/// A folder with icons of one theme and one size.
+struct IconFolder {
+    path: PathBuf,
+    theme: &'static str,
+    size_px: Option<i32>,
+}
+
 /// Returns every folder that holds icons of a theme, best match first. The list is made once.
-fn icon_folders(theme: ThemeKind) -> &'static [PathBuf] {
-    static LIGHT: OnceLock<Vec<PathBuf>> = OnceLock::new();
-    static DARK: OnceLock<Vec<PathBuf>> = OnceLock::new();
+fn icon_folders(theme: ThemeKind) -> &'static [IconFolder] {
+    static LIGHT: OnceLock<Vec<IconFolder>> = OnceLock::new();
+    static DARK: OnceLock<Vec<IconFolder>> = OnceLock::new();
     let (folders, names) = match theme {
         ThemeKind::Light => (&LIGHT, LIGHT_THEME_FOLDERS),
         ThemeKind::Dark => (&DARK, DARK_THEME_FOLDERS),
@@ -380,11 +389,21 @@ fn icon_folders(theme: ThemeKind) -> &'static [PathBuf] {
                 for size in THEME_SIZES {
                     let by_size = THEME_GROUPS.iter().map(|group| root.join(size).join(group));
                     let by_group = THEME_GROUPS.iter().map(|group| root.join(group).join(short_size(size)));
-                    found.extend(by_size.chain(by_group).filter(|folder| folder.is_dir()));
+                    let existing = by_size.chain(by_group).filter(|folder| folder.is_dir());
+                    found.extend(existing.map(|path| IconFolder {
+                        path,
+                        theme,
+                        size_px: short_size(size).parse().ok(),
+                    }));
                 }
             }
         }
-        found.extend(shared.iter().map(|data| data.join("pixmaps")).filter(|folder| folder.is_dir()));
+        let pixmaps = shared.iter().map(|data| data.join("pixmaps")).filter(|folder| folder.is_dir());
+        found.extend(pixmaps.map(|path| IconFolder {
+            path,
+            theme: "",
+            size_px: None,
+        }));
         found
     })
 }
@@ -396,7 +415,8 @@ fn short_size(size: &str) -> &str {
         .map_or(size, |(width, _)| width)
 }
 
-fn find_icon(name: &str, theme: ThemeKind) -> Option<PathBuf> {
+/// Finds the icon file that looks best at a size.
+fn find_icon(name: &str, theme: ThemeKind, size_px: i32) -> Option<PathBuf> {
     if name.starts_with('/') {
         return Some(PathBuf::from(name));
     }
@@ -404,7 +424,22 @@ fn find_icon(name: &str, theme: ThemeKind) -> Option<PathBuf> {
     if name.contains('/') || name.is_empty() {
         return None;
     }
-    icon_folders(theme).iter().find_map(|folder| existing_image(&folder.join(name)))
+    let folders = icon_folders(theme);
+    let (first, path) = folders
+        .iter()
+        .find_map(|folder| Some((folder, existing_image(&folder.path.join(name))?)))?;
+    if is_drawing(&path) {
+        return Some(path);
+    }
+    // A picture made of pixels is sharpest when it is at least as large as needed and not much larger.
+    let same_theme = folders.iter().filter(|folder| folder.theme == first.theme);
+    let pictures = same_theme.filter_map(|folder| Some((folder.size_px?, existing_image(&folder.path.join(name))?)));
+    let closest = pictures.min_by_key(|(size, _)| (*size < size_px, size.abs_diff(size_px)));
+    Some(closest.map_or(path, |(_, closest)| closest))
+}
+
+fn is_drawing(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension == "svg")
 }
 
 fn existing_image(path_without_extension: &Path) -> Option<PathBuf> {
@@ -447,20 +482,30 @@ fn render_svg(svg: &[u8], size_px: i32) -> Option<Bitmap> {
 }
 
 pub fn is_in_theme(name: &str) -> bool {
-    find_icon(name, ThemeKind::Dark).is_some()
+    find_icon(name, ThemeKind::Dark, 32).is_some()
 }
 
-/// Scales a picture to fit a square and centers it.
+/// Scales a picture to fit a square and centers it. Every source pixel counts, so fine details stay smooth.
 pub fn fit_pixmap(source: &Pixmap, size_px: i32) -> Option<Pixmap> {
-    let mut target = Pixmap::new(size_px as u32, size_px as u32)?;
-    let scale = size_px as f32 / source.width().max(source.height()) as f32;
-    let margin = |length: u32| (size_px as f32 - length as f32 * scale) / 2.0;
-    let transform = Transform::from_scale(scale, scale).post_translate(margin(source.width()), margin(source.height()));
-    let paint = PixmapPaint {
-        quality: FilterQuality::Bicubic,
-        ..PixmapPaint::default()
-    };
-    target.draw_pixmap(0, 0, source.as_ref(), &paint, transform, None);
+    let side = u32::try_from(size_px).ok()?;
+    let longest = source.width().max(source.height());
+    if source.width() == side && source.height() == side {
+        return Some(source.clone());
+    }
+    let fitted = |length: u32| ((f64::from(length) * f64::from(side) / f64::from(longest)).round() as u32).max(1);
+    let (width, height) = (fitted(source.width()), fitted(source.height()));
+    let picture = RgbaImage::from_raw(source.width(), source.height(), source.data().to_vec())?;
+    let mut scaled = imageops::resize(&picture, width, height, FilterType::CatmullRom);
+    for pixel in scaled.pixels_mut() {
+        // Premultiplied colors can never be brighter than their opacity.
+        let alpha = pixel[3];
+        pixel.0 = pixel.0.map(|channel| channel.min(alpha));
+    }
+    let scaled = Pixmap::from_vec(scaled.into_raw(), IntSize::from_wh(width, height)?)?;
+    let mut target = Pixmap::new(side, side)?;
+    let (left, top) = ((side - width) / 2, (side - height) / 2);
+    let paint = PixmapPaint::default();
+    target.draw_pixmap(left as i32, top as i32, scaled.as_ref(), &paint, Transform::identity(), None);
     Some(target)
 }
 
@@ -502,6 +547,32 @@ mod tests {
 
     #[test]
     fn icon_names_cannot_leave_the_icon_folders() {
-        assert_eq!(find_icon("../../../etc/passwd", ThemeKind::Dark), None);
+        assert_eq!(find_icon("../../../etc/passwd", ThemeKind::Dark, 16), None);
+    }
+
+    #[test]
+    fn fine_details_survive_shrinking() {
+        const SIDE: u32 = 256;
+        let mut stripes = Pixmap::new(SIDE, SIDE).unwrap();
+        for (index, pixel) in stripes.data_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let brightness = if index % 2 == 0 { 255 } else { 0 };
+            *pixel = [brightness, brightness, brightness, 255];
+        }
+        let small = fit_pixmap(&stripes, 20).unwrap();
+        assert!(
+            small
+                .pixels()
+                .iter()
+                .all(|pixel| pixel.red().abs_diff(127) < 12 && pixel.alpha() == 255)
+        );
+    }
+
+    #[test]
+    fn wide_pictures_are_centered() {
+        let mut wide = Pixmap::new(40, 20).unwrap();
+        wide.fill(resvg::tiny_skia::Color::WHITE);
+        let square = fit_pixmap(&wide, 20).unwrap();
+        assert_eq!(square.pixel(10, 4).unwrap().alpha(), 0);
+        assert_eq!(square.pixel(10, 10).unwrap().alpha(), 255);
     }
 }

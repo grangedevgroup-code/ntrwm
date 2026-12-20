@@ -10,7 +10,7 @@ use super::{
     icons::fit_pixmap,
     panel::{Painter, Panel, Surface},
     text::Weight,
-    theme::{Color, Look, ThemeKind, metrics},
+    theme::{Color, Look, Theme, ThemeKind, metrics},
 };
 use crate::action::WindowId;
 
@@ -567,7 +567,6 @@ fn draw_show_desktop(canvas: &mut Canvas, rect: Rect, is_vertical: bool, is_lit:
 
 fn draw_start_mark(canvas: &mut Canvas, painter: &Painter, rect: Rect, is_open: bool, is_lit: bool) {
     const ORB_PX: i32 = 38;
-    const MARK_PX: i32 = 18;
     const ELEVEN_MARK_PX: i32 = 24;
     if canvas.theme.look == Look::Seven {
         let orb = painter.icons.drawn("start-orb", scaled(ORB_PX, canvas.scale));
@@ -592,20 +591,18 @@ fn draw_start_mark(canvas: &mut Canvas, painter: &Painter, rect: Rect, is_open: 
         return;
     }
     let color = if is_lit || is_open {
-        lit_mark_color(canvas.theme.kind)
+        lit_mark_color(canvas.theme)
     } else {
         canvas.palette.taskbar_text
     };
-    let mark = painter.icons.built_in("start-grid", scaled(MARK_PX, canvas.scale), color);
-    canvas.bitmap(&mark, centered(rect, MARK_PX));
+    canvas.grid_mark(rect.loc + Point::from((rect.size.w / 2, rect.size.h / 2)), color);
 }
 
 /// Returns the color of the Start mark under the pointer.
-fn lit_mark_color(kind: ThemeKind) -> Color {
-    match kind {
-        ThemeKind::Light => Color(0x005A9E),
-        ThemeKind::Dark => Color(0x76B9ED),
-    }
+fn lit_mark_color(theme: Theme) -> Color {
+    // The bar of the Windows 8 look is dark in both themes.
+    let is_bar_light = theme.kind == ThemeKind::Light && theme.look != Look::Eight;
+    if is_bar_light { Color(0x005A9E) } else { Color(0x76B9ED) }
 }
 
 fn draw_symbol(canvas: &mut Canvas, painter: &Painter, rect: Rect, name: &str) {
@@ -718,7 +715,7 @@ fn draw_task_line(canvas: &mut Canvas, rect: Rect, is_active: bool) {
     let color = match (is_eleven, is_active) {
         (true, false) => palette.disabled_text,
         (true, true) => palette.selection,
-        _ => lit_mark_color(canvas.theme.kind),
+        _ => lit_mark_color(canvas.theme),
     };
     canvas.round_fill(Rect::new(corner.into(), (width, height).into()), height / 2, color);
 }

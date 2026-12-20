@@ -398,6 +398,22 @@ impl Canvas {
         }
     }
 
+    /// Draws nine small squares around a point. Cells and gaps are whole pixels so all of them look the same.
+    pub fn grid_mark(&mut self, center: Point<i32, Logical>, color: Color) {
+        const CELL_PX: f64 = 4.2;
+        const GAP_PX: f64 = 1.5;
+        const CELLS: i32 = 3;
+        let whole = |length: f64| ((length * self.scale).round() as i32).max(1);
+        let (cell, gap) = (whole(CELL_PX), whole(GAP_PX));
+        let side = CELLS * cell + (CELLS - 1) * gap;
+        let middle = self.to_pixels(Rect::new(center, (0, 0).into())).loc;
+        let corner = middle - Point::from((side / 2, side / 2));
+        for (row, column) in (0..CELLS).flat_map(|row| (0..CELLS).map(move |column| (row, column))) {
+            let place = corner + Point::from((column * (cell + gap), row * (cell + gap)));
+            self.fill_pixels(Rectangle::new(place, (cell, cell).into()), color);
+        }
+    }
+
     /// Draws a groove that separates groups.
     pub fn separator(&mut self, start: Point<i32, Logical>, width: i32) {
         self.fill(Rect::new(start, (width, 1).into()), self.palette.edge_shadow);
@@ -439,7 +455,7 @@ impl Canvas {
         };
         let fonts = self.fonts.clone();
         let fitted = fonts.fit(text, style.weight, font_px, area.size.w as f32);
-        let width = fonts.width(&fitted, style.weight, font_px) as i32;
+        let width = fonts.width(&fitted, style.weight, font_px).ceil() as i32;
         let start_x = match style.align {
             Align::Left => area.loc.x,
             Align::Center => area.loc.x + (area.size.w - width) / 2,
@@ -447,17 +463,15 @@ impl Canvas {
         };
         let top = area.loc.y as f32 + (area.size.h as f32 - fonts.line_height(font_px)) / 2.0;
         let baseline = (top + fonts.ascent(font_px)).round() as i32;
-        let mut pen_x = start_x;
+        let mut pen_x = start_x as f32;
         for character in fitted.chars() {
-            let glyph = fonts.glyph(character, style.weight, font_px);
-            let left = pen_x + glyph.metrics.xmin;
-            let glyph_top = baseline - glyph.metrics.ymin - glyph.metrics.height as i32;
+            let (glyph, pixel_x) = fonts.glyph_at(character, style.weight, font_px, pen_x);
             for (index, coverage) in glyph.coverage.iter().enumerate().filter(|(_, coverage)| **coverage > 0) {
-                let x = left + (index % glyph.metrics.width) as i32;
-                let y = glyph_top + (index / glyph.metrics.width) as i32;
+                let x = pixel_x + glyph.left + (index % glyph.width) as i32;
+                let y = baseline - glyph.top + (index / glyph.width) as i32;
                 self.blend(x, y, style.color, u32::from(*coverage));
             }
-            pen_x += glyph.metrics.advance_width.round() as i32;
+            pen_x += fonts.advance(character, style.weight, font_px);
         }
     }
 

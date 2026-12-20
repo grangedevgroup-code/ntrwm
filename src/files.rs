@@ -118,6 +118,15 @@ pub fn create_file(path: &Path) -> io::Result<()> {
     fs::File::create_new(path).map(|_| ())
 }
 
+/// Copies a file to a path that must not be taken.
+pub fn copy_new(source: &Path, path: &Path) -> io::Result<()> {
+    create_file(path)?;
+    fs::copy(source, path).map(|_| ()).inspect_err(|_| {
+        // Half a file is worse than none.
+        let _ = fs::remove_file(path);
+    })
+}
+
 /// Creates a link to something in a folder, named after what it leads to.
 pub fn create_shortcut(target: &str, folder: &Path) -> Result<(), String> {
     let failed = |error: io::Error| format!("The shortcut could not be created. {error}");
