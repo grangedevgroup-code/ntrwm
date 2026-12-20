@@ -11,6 +11,7 @@ pub mod level;
 pub mod menu;
 pub mod overlays;
 pub mod panel;
+pub mod scroll_bar;
 pub mod start;
 pub mod taskbar;
 pub mod text;

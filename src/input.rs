@@ -1,6 +1,6 @@
 //! Keyboard, mouse, touch and tablet input.
 
-use std::{collections::HashSet, time::Duration};
+use std::{collections::HashSet, path::PathBuf, time::Duration};
 
 use smithay::{
     backend::input::{
@@ -34,16 +34,16 @@ use smithay::{
 use tracing::warn;
 
 use crate::{
-    action::{Action, Direction, FileCommand, Page, PowerCommand, WindowCommand},
+    action::{Action, Direction, FileCommand, NewItem, Page, PowerCommand, WindowCommand},
     shell::gallery::gallery_entry,
     shell::{
         drag::Drag,
         flyout::HeldSlider,
-        pointer::{LastClick, Target},
+        pointer::{HeldThumb, LastClick, Target},
     },
     state::{Rwm, xkb_config},
     ui::{
-        desktop::{IconKind, IconTarget},
+        desktop::{IconKind, IconTarget, Step as IconStep},
         gallery::{Gallery, GalleryKind},
         taskbar::TaskbarPart,
     },
@@ -91,6 +91,8 @@ pub struct InputState {
     pub hovered_part: Option<TaskbarPart>,
     /// The level slider the pointer holds.
     pub slider: Option<HeldSlider>,
+    /// The scroll bar thumb the pointer holds.
+    pub thumb: Option<HeldThumb>,
     pub hover_timer: Option<RegistrationToken>,
     /// Where a program that locked the pointer wants it afterwards.
     pub cursor_hint: Option<(WlSurface, Point<f64, Logical>)>,
@@ -612,8 +614,14 @@ impl Rwm {
             return Some(KeyUse::Ignore);
         }
         let has_window = self.keyboard.current_focus().is_some();
-        let desktop_icon = self.shell.desktop.selected().filter(|_| !has_window);
-        let action = shortcut(modifiers, latin).or_else(|| desktop_shortcut(modifiers, latin, desktop_icon).filter(|_| !has_window));
+        let on_desktop = || {
+            let selection = DesktopSelection {
+                focused: self.shell.desktop.selected(),
+                files: self.shell.desktop.selected_files(),
+            };
+            desktop_shortcut(modifiers, latin, &selection)
+        };
+        let action = shortcut(modifiers, latin).or_else(|| (!has_window).then(on_desktop).flatten());
         action.map(KeyUse::Shortcut)
     }
 
@@ -743,23 +751,51 @@ fn shortcut(modifiers: &ModifiersState, key: Keysym) -> Option<Action> {
     Some(action)
 }
 
+/// The desktop icons the keys act on.
+struct DesktopSelection<'a> {
+    focused: Option<&'a IconTarget>,
+    files: Vec<PathBuf>,
+}
+
 /// Returns what a key does while the desktop itself is in use.
-fn desktop_shortcut(modifiers: &ModifiersState, key: Keysym, icon: Option<&IconTarget>) -> Option<Action> {
-    let file = match icon.map(|icon| &icon.kind) {
-        Some(IconKind::File(path)) => Some(path.clone()),
+fn desktop_shortcut(modifiers: &ModifiersState, key: Keysym, selection: &DesktopSelection<'_>) -> Option<Action> {
+    if modifiers.logo {
+        return None;
+    }
+    let step = |step| Action::StepIcons {
+        step,
+        extends: modifiers.shift,
+    };
+    let focused_file = match selection.focused.map(|icon| &icon.kind) {
+        Some(IconKind::File(path)) => vec![path.clone()],
+        _ => Vec::new(),
+    };
+    let on_focused = |command| (!focused_file.is_empty()).then(|| Action::File(command, focused_file.clone()));
+    let files = |command| (!selection.files.is_empty()).then(|| Action::File(command, selection.files.clone()));
+    let held = (modifiers.ctrl, modifiers.alt, modifiers.shift);
+    match (held, key) {
+        ((true, false, false), Keysym::a) => Some(Action::SelectAllIcons),
+        ((true, false, false), Keysym::v) => Some(Action::PasteFiles),
+        ((true, false, false), Keysym::c) => files(FileCommand::Copy),
+        ((true, false, false), Keysym::x) => files(FileCommand::Cut),
+        ((true, false, true), Keysym::n | Keysym::N) => Some(Action::New(NewItem::Folder)),
+        ((true, false, true), Keysym::c | Keysym::C) => files(FileCommand::CopyPath),
+        ((false, false, _), Keysym::Up) => Some(step(IconStep::Up)),
+        ((false, false, _), Keysym::Down) => Some(step(IconStep::Down)),
+        ((false, false, _), Keysym::Left) => Some(step(IconStep::Left)),
+        ((false, false, _), Keysym::Right) => Some(step(IconStep::Right)),
+        ((false, false, _), Keysym::Home) => Some(step(IconStep::First)),
+        ((false, false, _), Keysym::End) => Some(step(IconStep::Last)),
+        ((false, false, false), Keysym::Return | Keysym::KP_Enter) => Some(Action::OpenSelectedIcons),
+        ((false, false, false), Keysym::Escape) => Some(Action::ClearIconSelection),
+        ((false, false, false), Keysym::Delete) => files(FileCommand::Delete),
+        ((false, false, false), Keysym::F2) => on_focused(FileCommand::Rename),
+        ((false, false, false), Keysym::F5) => Some(Action::RefreshDesktop),
+        ((false, true, false), Keysym::Return) => on_focused(FileCommand::Properties),
+        ((false, false, true), Keysym::F10) | ((false, false, false), Keysym::Menu) => Some(Action::OpenIconMenu),
+        ((false, false, _), _) => key.key_char().filter(|letter| letter.is_alphanumeric()).map(Action::JumpToIcon),
         _ => None,
-    };
-    let command = match (modifiers.ctrl, key) {
-        (true, Keysym::v) => return Some(Action::PasteFiles),
-        (false, Keysym::F5) => return Some(Action::RefreshDesktop),
-        (false, Keysym::Return | Keysym::KP_Enter) => return icon.map(|icon| icon.action.clone()),
-        (true, Keysym::c) => FileCommand::Copy,
-        (true, Keysym::x) => FileCommand::Cut,
-        (false, Keysym::Delete) => FileCommand::Delete,
-        (false, Keysym::F2) => FileCommand::Rename,
-        _ => return None,
-    };
-    Some(Action::File(command, file?))
+    }
 }
 
 fn super_shortcut(key: Keysym) -> Option<Action> {

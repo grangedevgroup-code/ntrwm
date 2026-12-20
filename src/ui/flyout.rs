@@ -6,6 +6,7 @@ use super::{
     canvas::{Align, Canvas, Edge, Rect, TextStyle, scaled},
     level::draw_track,
     panel::{Painter, Panel, Surface},
+    scroll_bar::{self, ScrollBar, ScrollHit},
     taskbar::TaskbarSide,
     theme::{Color, Look, ThemeKind},
 };
@@ -158,6 +159,7 @@ pub enum FlyoutPart {
     Slider(SliderKind),
     Mute(SliderKind),
     Background,
+    ScrollBar,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -166,6 +168,8 @@ struct FlyoutModel {
     rows: Vec<Row>,
     first: usize,
     hovered: Option<FlyoutPart>,
+    /// Whether the pointer holds the thumb of the scroll bar.
+    is_scrolling: bool,
 }
 
 pub struct Flyout {
@@ -173,9 +177,11 @@ pub struct Flyout {
     rect: Rect,
     parts: Vec<(Rect, FlyoutPart)>,
     rows: Vec<(Rect, usize)>,
+    scroll_bar: Option<ScrollBar>,
     panel: Panel<FlyoutModel>,
     /// Height of the row of tabs, or zero for looks that have none.
     tab_px: i32,
+    look: Look,
 }
 
 impl Flyout {
@@ -186,12 +192,15 @@ impl Flyout {
                 rows: Vec::new(),
                 first: 0,
                 hovered: None,
+                is_scrolling: false,
             },
             rect: Rect::default(),
             parts: Vec::new(),
             rows: Vec::new(),
+            scroll_bar: None,
             panel: Panel::new(Surface::Flyout),
             tab_px: TAB_PX,
+            look: Look::default(),
         }
     }
 
@@ -208,8 +217,8 @@ impl Flyout {
     /// Shows the newest state next to the tray.
     pub fn repaint(&mut self, painter: &Painter, rows: Vec<Row>, area: Rect, scale: f64) -> bool {
         self.model.rows = rows;
-        self.model.first = self.model.first.min(self.model.rows.len().saturating_sub(1));
-        self.tab_px = if has_tabs(painter.theme.look) { TAB_PX } else { 0 };
+        self.look = painter.theme.look;
+        self.tab_px = if has_tabs(self.look) { TAB_PX } else { 0 };
         let wanted: i32 = self.model.rows.iter().map(Row::height).sum::<i32>() + self.tab_px + 2 * PADDING_PX;
         let height = wanted.min(area.size.h - 2 * MARGIN_PX);
         let side = painter.taskbar_side;
@@ -225,6 +234,7 @@ impl Flyout {
         self.rect = Rect::new(corner.into(), (WIDTH_PX, height).into());
         self.arrange();
         let (rect, parts, shown, tab_px) = (self.rect, &self.parts, &self.rows, self.tab_px);
+        let (scroll_bar, look) = (self.scroll_bar, self.look);
         self.panel.show(painter, rect, scale, self.model.clone(), |canvas, model| {
             canvas.flyout_panel(rect);
             for (area, part) in parts {
@@ -239,20 +249,50 @@ impl Flyout {
             for (area, index) in shown {
                 draw_row(canvas, painter, *area, &model.rows[*index], *index, model.hovered);
             }
+            if let Some(bar) = scroll_bar {
+                let is_hot = model.is_scrolling || model.hovered == Some(FlyoutPart::ScrollBar);
+                bar.draw(canvas, look, is_hot);
+            }
         })
+    }
+
+    /// Returns the first row that shows the last row at the bottom of the panel.
+    fn last_first(&self) -> usize {
+        let room = self.rect.size.h - self.tab_px - PADDING_PX;
+        let mut used = 0;
+        for (index, row) in self.model.rows.iter().enumerate().rev() {
+            used += row.height();
+            if used > room {
+                return index + 1;
+            }
+        }
+        0
     }
 
     fn arrange(&mut self) {
         let rect = self.rect;
         self.parts.clear();
         self.rows.clear();
+        let last_first = self.last_first().min(self.model.rows.len().saturating_sub(1));
+        self.model.first = self.model.first.min(last_first);
+        let list_top = rect.loc.y + self.tab_px + 1;
+        let list = Rect::new(
+            (rect.loc.x, list_top).into(),
+            (rect.size.w - 2, rect.loc.y + rect.size.h - list_top - 2).into(),
+        );
+        let shown = self.model.rows.len() - last_first;
+        self.scroll_bar = ScrollBar::new(list, self.model.first, last_first, shown);
+        let bar_px = match self.scroll_bar {
+            Some(_) if matches!(self.look, Look::Classic | Look::Seven) => scroll_bar::WIDTH_PX,
+            _ => 0,
+        };
         let tab_width = WIDTH_PX / TABS.len() as i32;
         for (index, (page, _)) in TABS.iter().enumerate().filter(|_| self.tab_px > 0) {
             let corner = rect.loc + Point::from((index as i32 * tab_width, 0));
             self.parts
                 .push((Rect::new(corner, (tab_width, TAB_PX).into()), FlyoutPart::Tab(*page)));
         }
-        let (left, width) = (rect.loc.x + PADDING_PX, rect.size.w - 2 * PADDING_PX);
+        let (left, width) = (rect.loc.x + PADDING_PX, rect.size.w - 2 * PADDING_PX - bar_px);
         let mut y = rect.loc.y + self.tab_px + PADDING_PX;
         for (index, row) in self.model.rows.iter().enumerate().skip(self.model.first) {
             let height = row.height();
@@ -306,6 +346,9 @@ impl Flyout {
     }
 
     pub fn part_at(&self, position: Point<f64, Logical>) -> FlyoutPart {
+        if self.scroll_bar.is_some_and(|bar| bar.rect.to_f64().contains(position)) {
+            return FlyoutPart::ScrollBar;
+        }
         let part = self.parts.iter().find(|(rect, _)| rect.to_f64().contains(position));
         part.map_or(FlyoutPart::Background, |(_, part)| *part)
     }
@@ -345,7 +388,7 @@ impl Flyout {
             FlyoutPart::EarlierMonth => Some(Action::TurnMonth(-1)),
             FlyoutPart::LaterMonth => Some(Action::TurnMonth(1)),
             FlyoutPart::Back => Some(Action::OpenPage(Page::Quick)),
-            FlyoutPart::Slider(_) | FlyoutPart::Mute(_) | FlyoutPart::Background => None,
+            FlyoutPart::Slider(_) | FlyoutPart::Mute(_) | FlyoutPart::Background | FlyoutPart::ScrollBar => None,
         }
     }
 
@@ -357,10 +400,36 @@ impl Flyout {
     }
 
     pub fn scroll(&mut self, rows: i32) {
-        let last_is_shown = self.rows.last().is_none_or(|(_, index)| *index + 1 == self.model.rows.len());
-        if rows < 0 || !last_is_shown {
-            self.model.first = self.model.first.saturating_add_signed(rows.signum() as isize);
+        self.model.first = self.model.first.saturating_add_signed(rows as isize).min(self.last_first());
+        self.arrange();
+    }
+
+    /// Answers a press on the scroll bar and returns where the thumb was grabbed.
+    pub fn press_scroll_bar(&mut self, position: Point<f64, Logical>) -> Option<i32> {
+        let bar = self.scroll_bar?;
+        match bar.hit(position)? {
+            ScrollHit::Up => self.scroll(-1),
+            ScrollHit::Down => self.scroll(1),
+            ScrollHit::PageUp => self.scroll(-bar.page_rows()),
+            ScrollHit::PageDown => self.scroll(bar.page_rows()),
+            ScrollHit::Thumb { grab_px } => {
+                self.model.is_scrolling = true;
+                return Some(grab_px);
+            }
         }
+        None
+    }
+
+    /// Scrolls so the top of the thumb follows the pointer.
+    pub fn drag_thumb(&mut self, top_y: i32) {
+        if let Some(bar) = self.scroll_bar {
+            self.model.first = bar.first_for_thumb_at(top_y);
+            self.arrange();
+        }
+    }
+
+    pub fn release_thumb(&mut self) {
+        self.model.is_scrolling = false;
     }
 
     /// Moves the highlight to the next or previous thing that can be pressed.

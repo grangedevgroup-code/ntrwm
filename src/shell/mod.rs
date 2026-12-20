@@ -223,6 +223,7 @@ impl Rwm {
         if let Some((output, _, scale)) = outputs.first() {
             let area = self.work_area(output);
             has_changed |= self.shell.desktop.repaint(&painter, area, *scale);
+            has_changed |= self.shell.desktop.repaint_box(&painter, *scale);
         }
         has_changed |= self.update_notifications(&painter);
         has_changed |= self.update_flyout(&painter);

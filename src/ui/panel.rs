@@ -97,6 +97,10 @@ impl<M> Panel<M> {
         }
     }
 
+    pub fn is_shown(&self) -> bool {
+        self.content.is_some()
+    }
+
     /// Returns the identifier and corner size of the blur behind the panel.
     pub fn blur(&self) -> Option<(Id, i32)> {
         let metrics = self.content.as_ref()?.theme.metrics();

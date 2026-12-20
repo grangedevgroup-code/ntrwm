@@ -6,6 +6,7 @@ use super::{
     canvas::{Align, Canvas, Rect, TextStyle, inset, scaled},
     menu::keep_inside,
     panel::{Painter, Panel, Surface},
+    scroll_bar::{ScrollBar, ScrollHit},
     taskbar::TaskbarSide,
     theme::{Color, Look, metrics},
 };
@@ -63,6 +64,7 @@ pub enum StartPart {
     AllApps,
     /// A category in the menu that sorts programs by kind, where zero stands for all of them.
     Category(usize),
+    ScrollBar,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -81,6 +83,8 @@ pub struct StartModel {
     pub shows_all: bool,
     first: usize,
     hovered: Option<StartPart>,
+    /// Whether the pointer holds the thumb of the scroll bar.
+    is_scrolling: bool,
 }
 
 pub struct StartMenu {
@@ -99,6 +103,7 @@ struct Layout {
     parts: Vec<(Rect, StartPart)>,
     headers: Vec<(Rect, char)>,
     list: Rect,
+    scroll_bar: Option<ScrollBar>,
     field: Rect,
     heading: Rect,
     /// Heading of the recent files.
@@ -134,6 +139,7 @@ impl StartMenu {
                 shows_all: false,
                 first: 0,
                 hovered: None,
+                is_scrolling: false,
             },
             layout: Layout::default(),
             panel: Panel::new(Surface::Flyout),
@@ -240,6 +246,9 @@ impl StartMenu {
     }
 
     pub fn part_at(&self, position: Point<f64, Logical>) -> Option<StartPart> {
+        if self.layout.scroll_bar.is_some_and(|bar| bar.rect.to_f64().contains(position)) {
+            return Some(StartPart::ScrollBar);
+        }
         let parts = &self.layout.parts;
         parts
             .iter()
@@ -277,21 +286,67 @@ impl StartMenu {
         self.model.links.get(index)
     }
 
+    /// Moves the list by rows, or by lines of the grid in the full-screen menu.
     pub fn scroll(&mut self, rows: i32) {
-        let step = if self.look == Look::Eight { self.grid_columns() as i32 } else { 1 };
-        let last = self.model.entries.len().saturating_sub(1);
-        let first = self.model.first;
-        self.model.first = first.saturating_add_signed((rows * step) as isize).min(last);
+        let step = self.scroll_step();
+        self.model.first = (self.model.first / step).saturating_add_signed(rows as isize) * step;
         self.arrange();
-        if rows > 0 && !self.has_more_below() && self.model.first > first + step as usize {
-            self.model.first = first;
-            self.arrange();
-        }
     }
 
-    fn has_more_below(&self) -> bool {
-        let last = self.model.entries.len().wrapping_sub(1);
-        !self.layout.parts.iter().any(|(_, part)| *part == StartPart::App(last))
+    /// Returns the part of the scroll bar at a point.
+    pub fn scroll_hit(&self, position: Point<f64, Logical>) -> Option<ScrollHit> {
+        self.layout.scroll_bar?.hit(position)
+    }
+
+    /// Answers a press on the scroll bar and returns where the thumb was grabbed.
+    pub fn press_scroll_bar(&mut self, position: Point<f64, Logical>) -> Option<i32> {
+        let bar = self.layout.scroll_bar?;
+        match bar.hit(position)? {
+            ScrollHit::Up => self.scroll(-1),
+            ScrollHit::Down => self.scroll(1),
+            ScrollHit::PageUp => self.scroll(-bar.page_rows()),
+            ScrollHit::PageDown => self.scroll(bar.page_rows()),
+            ScrollHit::Thumb { grab_px } => {
+                self.model.is_scrolling = true;
+                return Some(grab_px);
+            }
+        }
+        None
+    }
+
+    /// Scrolls so the top of the thumb follows the pointer.
+    pub fn drag_thumb(&mut self, top_y: i32) {
+        let Some(bar) = self.layout.scroll_bar else {
+            return;
+        };
+        self.model.first = bar.first_for_thumb_at(top_y) * self.scroll_step();
+        self.arrange();
+    }
+
+    pub fn release_thumb(&mut self) {
+        self.model.is_scrolling = false;
+    }
+
+    /// Returns how many entries one step of the scroll bar moves.
+    fn scroll_step(&self) -> usize {
+        if self.look == Look::Eight { self.grid_columns() } else { 1 }
+    }
+
+    /// Returns the first entry, in scroll steps, that shows the last entry at the bottom of the list.
+    fn last_first_step(&mut self) -> usize {
+        let (saved, step) = (self.model.first, self.scroll_step());
+        let (mut low, mut high) = (0, self.model.entries.len().saturating_sub(1) / step);
+        while low < high {
+            let middle = (low + high) / 2;
+            self.model.first = middle * step;
+            if shows_entry(&self.layout_parts(), self.model.entries.len().wrapping_sub(1)) {
+                high = middle;
+            } else {
+                low = middle + 1;
+            }
+        }
+        self.model.first = saved;
+        low
     }
 
     /// Moves the highlight to the closest part in a direction, and scrolls at the ends of the list.
@@ -334,14 +389,34 @@ impl StartMenu {
         candidates.min_by_key(|(distance, _)| *distance).map(|(_, part)| part)
     }
 
+    fn has_more_below(&self) -> bool {
+        !shows_entry(&self.layout, self.model.entries.len().wrapping_sub(1))
+    }
+
+    /// Places every part, keeping the list from scrolling past its last entry.
     fn arrange(&mut self) {
-        self.layout = match self.look {
+        let step = self.scroll_step();
+        let last_first_step = self.last_first_step();
+        self.model.first = self.model.first.min(last_first_step * step);
+        let mut layout = self.layout_parts();
+        let shown = layout.headers.len() + layout.parts.iter().filter(|(_, part)| matches!(part, StartPart::App(_))).count();
+        layout.scroll_bar = ScrollBar::new(layout.list, self.model.first / step, last_first_step, shown.div_ceil(step));
+        if let Some(bar) = layout.scroll_bar
+            && matches!(self.look, Look::Classic | Look::Seven)
+        {
+            make_room_for_bar(&mut layout, bar);
+        }
+        self.layout = layout;
+    }
+
+    fn layout_parts(&self) -> Layout {
+        match self.look {
             Look::Seven => self.seven_layout(),
             Look::Eight => self.eight_layout(),
             Look::Classic | Look::Ten => self.ten_layout(),
             Look::Eleven => self.eleven_layout(),
             Look::Cinnamon => self.cinnamon_layout(),
-        };
+        }
     }
 
     fn corner_rect(&self, width: i32, height: i32) -> Rect {
@@ -640,7 +715,10 @@ impl StartMenu {
             for (rect, part) in &layout.parts {
                 draw_part(canvas, painter, look, model, *rect, *part);
             }
-            draw_scroll_bar(canvas, layout, model);
+            if let Some(bar) = layout.scroll_bar {
+                let is_hot = model.is_scrolling || model.hovered == Some(StartPart::ScrollBar);
+                bar.draw(canvas, look, is_hot);
+            }
         })
     }
 
@@ -792,7 +870,7 @@ fn draw_part(canvas: &mut Canvas, painter: &Painter, look: Look, model: &StartMo
             draw_all_apps(canvas, look, rect, model.shows_all, is_hovered, text);
             return;
         }
-        StartPart::Category(_) => return,
+        StartPart::Category(_) | StartPart::ScrollBar => return,
     };
     let icon_px = if rect.size.h >= 36 && matches!(picture, Picture::App(_)) {
         metrics::MEDIUM_ICON_PX
@@ -895,23 +973,16 @@ fn draw_tile(canvas: &mut Canvas, painter: &Painter, look: Look, app: &StartApp,
     canvas.text(&app.name, label, TextStyle::new(text).aligned(align));
 }
 
-fn draw_scroll_bar(canvas: &mut Canvas, layout: &Layout, model: &StartModel) {
-    const WIDTH_PX: i32 = 3;
-    const MIN_LENGTH_PX: i32 = 24;
-    let shown = layout.parts.iter().filter(|(_, part)| matches!(part, StartPart::App(_))).count() + layout.headers.len();
-    let total = model.entries.len();
-    if shown == 0 || shown >= total {
-        return;
-    }
-    let height = layout.list.size.h;
-    let length = (height * shown as i32 / total as i32).max(MIN_LENGTH_PX);
-    let room = total - shown;
-    let top = (height - length) * model.first.min(room) as i32 / room as i32;
-    let bar = Rect::new(
-        (layout.list.loc.x + layout.list.size.w - WIDTH_PX, layout.list.loc.y + top).into(),
-        (WIDTH_PX, length).into(),
-    );
-    canvas.fill(bar, canvas.palette.edge_dark);
+fn shows_entry(layout: &Layout, index: usize) -> bool {
+    layout.parts.iter().any(|(_, part)| *part == StartPart::App(index))
+}
+
+/// Narrows the list rows so a boxed scroll bar sits beside them instead of on top.
+fn make_room_for_bar(layout: &mut Layout, bar: ScrollBar) {
+    let room = |rect: &mut Rect| rect.size.w = rect.size.w.min(bar.rect.loc.x - rect.loc.x - 2);
+    let rows = layout.parts.iter_mut().filter(|(_, part)| matches!(part, StartPart::App(_)));
+    rows.for_each(|(rect, _)| room(rect));
+    layout.headers.iter_mut().for_each(|(rect, _)| room(rect));
 }
 
 #[cfg(test)]
@@ -962,6 +1033,37 @@ mod tests {
                 menu.scroll(1);
             }
             assert!(!menu.has_more_below(), "{look:?} hides the last program");
+        }
+    }
+
+    #[test]
+    fn dragging_the_thumb_reaches_both_ends_of_the_list() {
+        for look in LOOKS {
+            let mut menu = menu(look, 120);
+            if matches!(look, Look::Seven | Look::Eleven) {
+                menu.toggle_all();
+            }
+            let bar = menu.layout.scroll_bar.unwrap_or_else(|| panic!("{look:?} has no scroll bar"));
+            let thumb = bar.thumb();
+            let grab = Point::from((f64::from(thumb.loc.x + 2), f64::from(thumb.loc.y + 2)));
+            assert_eq!(menu.press_scroll_bar(grab), Some(2), "{look:?} misses the thumb");
+            menu.drag_thumb(bar.rect.loc.y + bar.rect.size.h);
+            assert!(!menu.has_more_below(), "{look:?} stops short of the last program");
+            menu.drag_thumb(bar.rect.loc.y - 100);
+            assert_eq!(menu.model.first, 0, "{look:?} stops short of the first program");
+            menu.release_thumb();
+        }
+    }
+
+    #[test]
+    fn rows_leave_room_for_the_boxed_scroll_bar() {
+        let mut menu = menu(Look::Seven, 120);
+        menu.toggle_all();
+        let bar = menu.layout.scroll_bar.expect("the long list has a scroll bar");
+        for (rect, _) in &menu.layout.parts {
+            if matches!(menu.part_at(rect.loc.to_f64()), Some(StartPart::App(_))) {
+                assert!(rect.loc.x + rect.size.w <= bar.rect.loc.x, "a row runs under the scroll bar");
+            }
         }
     }
 

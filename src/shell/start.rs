@@ -256,6 +256,7 @@ impl Rwm {
                 self.shell.needs_update = true;
                 return;
             }
+            StartPart::ScrollBar => return,
         };
         self.close_popups();
         if let Some(action) = action {

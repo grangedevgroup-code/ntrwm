@@ -11,7 +11,7 @@ use crate::{
     config::{Config, home_folder},
     services::{ServiceEvent, SoundSide, bluetooth},
     state::{Rwm, xkb_config},
-    ui::{level::Level, overlays::Notification, taskbar::TaskbarSide, theme::Theme},
+    ui::{desktop::Desktop, level::Level, overlays::Notification, taskbar::TaskbarSide, theme::Theme},
 };
 
 /// Notifications of the desktop itself use this number so a new one replaces the last.
@@ -68,6 +68,12 @@ impl Rwm {
             Action::File(command, path) => self.run_file_command(command, path),
             Action::New(new) => self.create_item(new),
             Action::PasteFiles => self.paste_files(),
+            Action::OpenSelectedIcons => self.open_selected_icons(),
+            Action::SelectAllIcons => self.change_icons(Desktop::select_all),
+            Action::ClearIconSelection => self.change_icons(Desktop::clear_selection),
+            Action::StepIcons { step, extends } => self.change_icons(|desktop| desktop.step(step, extends)),
+            Action::JumpToIcon(letter) => self.change_icons(|desktop| desktop.jump_to(letter)),
+            Action::OpenIconMenu => self.open_icon_menu_from_keyboard(),
             Action::EmptyTrash => self.ask_empty_trash(),
             Action::OpenTerminalIn(folder) => self.open_terminal_in(Some(&folder)),
             Action::OpenWith { app, path } => self.open_with(&app, &path),

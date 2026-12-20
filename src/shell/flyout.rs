@@ -514,6 +514,10 @@ impl Rwm {
     }
 
     pub fn flyout_pressed(&mut self, part: FlyoutPart, position: Point<f64, Logical>) {
+        if part == FlyoutPart::ScrollBar {
+            self.flyout_scroll_bar_pressed(position);
+            return;
+        }
         let FlyoutPart::Slider(kind) = part else {
             return;
         };

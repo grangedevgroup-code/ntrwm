@@ -36,19 +36,23 @@ pub enum Drag {
         content: Rect,
         sides: Sides,
     },
+    /// A box on the desktop that selects the icons it touches.
+    Select { start: Point<f64, Logical> },
 }
 
 impl Drag {
-    fn window(&self) -> WindowId {
+    fn window(&self) -> Option<WindowId> {
         match self {
-            Drag::Move { id, .. } | Drag::Resize { id, .. } => *id,
+            Drag::Move { id, .. } | Drag::Resize { id, .. } => Some(*id),
+            Drag::Select { .. } => None,
         }
     }
 
-    pub fn frame_part(&self) -> FramePart {
+    pub fn frame_part(&self) -> Option<FramePart> {
         match self {
-            Drag::Move { .. } => FramePart::Title,
-            Drag::Resize { sides, .. } => FramePart::Border(*sides),
+            Drag::Move { .. } => Some(FramePart::Title),
+            Drag::Resize { sides, .. } => Some(FramePart::Border(*sides)),
+            Drag::Select { .. } => None,
         }
     }
 }
@@ -124,6 +128,10 @@ impl Rwm {
     pub fn continue_drag(&mut self, pointer: Point<f64, Logical>) {
         match self.input.drag {
             None => {}
+            Some(Drag::Select { start }) => {
+                self.shell.desktop.stretch_box(start, pointer);
+                self.shell.needs_update = true;
+            }
             Some(Drag::Resize { id, start, content, sides }) => {
                 self.resize_window(id, content, sides, (pointer - start).to_i32_round());
             }
@@ -173,6 +181,10 @@ impl Rwm {
                 id, snap: Some(placement), ..
             }) => self.set_placement(id, placement),
             Some(Drag::Resize { id, .. }) => self.finish_resize(id),
+            Some(Drag::Select { .. }) => {
+                self.shell.desktop.finish_box();
+                self.shell.needs_update = true;
+            }
             Some(Drag::Move { .. }) | None => {}
         }
         self.shell.set_snap_outline(None);
@@ -189,7 +201,7 @@ impl Rwm {
     }
 
     pub fn drag_window_gone(&mut self, id: WindowId) {
-        if self.input.drag.is_some_and(|drag| drag.window() == id) {
+        if self.input.drag.is_some_and(|drag| drag.window() == Some(id)) {
             self.input.drag = None;
             self.shell.set_snap_outline(None);
         }

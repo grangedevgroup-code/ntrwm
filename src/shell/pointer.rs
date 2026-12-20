@@ -21,13 +21,15 @@ use crate::{
     clock,
     input::MouseButton,
     services::TrayClick,
+    shell::drag::Drag,
     state::Rwm,
     ui::{
+        desktop::Pick,
         flyout::{Flyout, FlyoutPart},
         frame::{FramePart, Sides, part_at},
         menu::Anchor,
         overlays::NotificationPart,
-        start::StartPart,
+        start::{StartMenu, StartPart},
         taskbar::TaskbarPart,
     },
     ui::{
@@ -70,6 +72,19 @@ pub struct LastClick {
     time: Instant,
     position: Point<f64, Logical>,
     target: Target,
+}
+
+/// The panel whose scroll bar thumb the pointer holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThumbOwner {
+    Start,
+    Flyout,
+}
+
+/// A scroll bar thumb the pointer holds and how far below its top it was grabbed.
+pub struct HeldThumb {
+    owner: ThumbOwner,
+    grab_px: i32,
 }
 
 type SurfaceFocus = Option<(WlSurface, Point<f64, Logical>)>;
@@ -198,7 +213,7 @@ impl Rwm {
             self.queue_redraw_all();
             return;
         }
-        if self.slider_moved(position) {
+        if self.thumb_moved(position) || self.slider_moved(position) {
             self.send_pointer_motion(None, position, time);
             self.queue_redraw_all();
             return;
@@ -430,6 +445,7 @@ impl Rwm {
             Target::Taskbar(part) => self.taskbar_pressed(*part, button),
             Target::Frame(id, part) => self.frame_pressed(*id, *part, button, position, is_double),
             Target::Desktop => self.desktop_pressed(button, position, is_double),
+            Target::Start(Some(StartPart::ScrollBar)) if button == MouseButton::Left => self.start_scroll_bar_pressed(position),
             Target::Flyout(part) if button == MouseButton::Left => self.flyout_pressed(*part, position),
             Target::Menu | Target::Start(_) | Target::Flyout(_) | Target::Gallery(_) | Target::Notification(..) | Target::Nothing => {}
         }
@@ -570,12 +586,23 @@ impl Rwm {
 
     fn desktop_pressed(&mut self, button: MouseButton, position: Point<f64, Logical>, is_double: bool) {
         self.focus_window(None);
-        let icon = self.shell.desktop.select_at(position);
+        let held = self.keyboard.modifier_state();
+        let pick = match (button, held.ctrl, held.shift) {
+            (MouseButton::Right, ..) => Pick::KeepIfSelected,
+            (_, _, true) => Pick::Range,
+            (_, true, false) => Pick::Toggle,
+            _ => Pick::Only,
+        };
+        let icon = self.shell.desktop.select_at(position, pick);
         self.shell.needs_update = true;
         match (icon, button) {
             (Some(icon), MouseButton::Left) if is_double => self.perform(icon.action),
+            (None, MouseButton::Left) => {
+                self.shell.desktop.start_box(position, held.ctrl || held.shift);
+                self.input.drag = Some(Drag::Select { start: position });
+            }
             (None, MouseButton::Right) => self.open_desktop_menu(position.to_i32_round()),
-            (Some(icon), MouseButton::Right) => self.open_icon_menu(&icon, position.to_i32_round()),
+            (Some(_), MouseButton::Right) => self.open_selection_menu(position.to_i32_round()),
             _ => {}
         }
     }
@@ -591,6 +618,7 @@ impl Rwm {
             return true;
         }
         self.slider_released();
+        self.thumb_released();
         let target = self.target_at(position);
         self.shell.pressed_task = None;
         self.shell.pressed_frame = None;
@@ -692,6 +720,49 @@ impl Rwm {
     }
 
     /// Scrolls what the desktop drew under the pointer. Returns whether it used the movement.
+    fn start_scroll_bar_pressed(&mut self, position: Point<f64, Logical>) {
+        let grab = self.shell.start.as_mut().and_then(|start| start.press_scroll_bar(position));
+        self.input.thumb = grab.map(|grab_px| HeldThumb {
+            owner: ThumbOwner::Start,
+            grab_px,
+        });
+        self.shell.needs_update = true;
+    }
+
+    pub fn flyout_scroll_bar_pressed(&mut self, position: Point<f64, Logical>) {
+        let grab = self.shell.flyout.as_mut().and_then(|flyout| flyout.press_scroll_bar(position));
+        self.input.thumb = grab.map(|grab_px| HeldThumb {
+            owner: ThumbOwner::Flyout,
+            grab_px,
+        });
+        self.shell.needs_update = true;
+    }
+
+    /// Moves the held thumb with the pointer and returns whether a thumb is held.
+    fn thumb_moved(&mut self, position: Point<f64, Logical>) -> bool {
+        let Some(held) = &self.input.thumb else {
+            return false;
+        };
+        let top_y = position.y.round() as i32 - held.grab_px;
+        match held.owner {
+            ThumbOwner::Start => self.shell.start.as_mut().map(|start| start.drag_thumb(top_y)),
+            ThumbOwner::Flyout => self.shell.flyout.as_mut().map(|flyout| flyout.drag_thumb(top_y)),
+        };
+        self.shell.needs_update = true;
+        true
+    }
+
+    fn thumb_released(&mut self) {
+        let Some(held) = self.input.thumb.take() else {
+            return;
+        };
+        match held.owner {
+            ThumbOwner::Start => self.shell.start.as_mut().map(StartMenu::release_thumb),
+            ThumbOwner::Flyout => self.shell.flyout.as_mut().map(Flyout::release_thumb),
+        };
+        self.shell.needs_update = true;
+    }
+
     pub fn shell_scrolled(&mut self, position: Point<f64, Logical>, rows: i32) -> bool {
         match self.target_at(position) {
             Target::Client { .. } => false,

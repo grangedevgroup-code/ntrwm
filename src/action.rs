@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use crate::{
     clock::Day,
     services::SoundSide,
+    ui::desktop::Step as IconStep,
     ui::taskbar::TaskbarSide,
     ui::theme::{Look, ThemeKind},
 };
@@ -85,8 +86,20 @@ pub enum PinPlace {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
-    File(FileCommand, PathBuf),
+    File(FileCommand, Vec<PathBuf>),
     New(NewItem),
+    OpenSelectedIcons,
+    SelectAllIcons,
+    ClearIconSelection,
+    /// Moves the keyboard between desktop icons, adding to the selection when extends is set.
+    StepIcons {
+        step: IconStep,
+        extends: bool,
+    },
+    /// Selects the next desktop icon whose name starts with a letter.
+    JumpToIcon(char),
+    /// Opens the menu of the selected desktop icons where the keyboard is.
+    OpenIconMenu,
     PasteFiles,
     EmptyTrash,
     OpenTerminalIn(PathBuf),

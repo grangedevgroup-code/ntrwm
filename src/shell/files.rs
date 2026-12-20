@@ -23,7 +23,7 @@ use crate::{
     services::ServiceEvent,
     state::Rwm,
     ui::{
-        desktop::{IconKind, IconTarget, desktop_folder, trash_folder},
+        desktop::{Desktop, IconKind, IconTarget, desktop_folder, trash_folder},
         menu::{Anchor, MenuIcon, MenuItem, MenuStyle},
     },
 };
@@ -190,18 +190,48 @@ impl Rwm {
         self.open_menu(items, MenuStyle::Compact, Anchor::Below(position), None);
     }
 
-    pub fn open_icon_menu(&mut self, icon: &IconTarget, position: Point<i32, Logical>) {
+    /// Opens the menu for the selected desktop icons, or for the desktop when none is selected.
+    pub fn open_selection_menu(&mut self, position: Point<i32, Logical>) {
+        let selection = self.shell.desktop.selection();
+        let items = match selection.as_slice() {
+            [] => return self.open_desktop_menu(position),
+            [icon] => self.icon_items(icon),
+            _ => self.selection_items(),
+        };
+        self.open_menu(items, MenuStyle::Compact, Anchor::Below(position), None);
+    }
+
+    fn icon_items(&self, icon: &IconTarget) -> Vec<MenuItem> {
         let mut items = vec![plain("Open", icon.action.clone())];
         match &icon.kind {
             IconKind::Place => {}
             IconKind::Trash => items.push(item("Empty Trash", "delete", Action::EmptyTrash)),
             IconKind::File(path) => items.extend(self.file_items(path)),
         }
-        self.open_menu(items, MenuStyle::Compact, Anchor::Below(position), None);
+        items
+    }
+
+    /// Returns the menu entries for several selected icons.
+    fn selection_items(&self) -> Vec<MenuItem> {
+        let files = self.shell.desktop.selected_files();
+        let mut items = vec![plain("Open", Action::OpenSelectedIcons)];
+        if files.is_empty() {
+            return items;
+        }
+        let command = |command| Action::File(command, files.clone());
+        items.extend([
+            MenuItem::separator(),
+            item("Cut", "cut", command(FileCommand::Cut)),
+            item("Copy", "copy", command(FileCommand::Copy)),
+            plain("Copy path", command(FileCommand::CopyPath)),
+            MenuItem::separator(),
+            item("Delete", "delete", command(FileCommand::Delete)),
+        ]);
+        items
     }
 
     fn file_items(&self, path: &Path) -> Vec<MenuItem> {
-        let command = |command| Action::File(command, path.to_owned());
+        let command = |command| Action::File(command, vec![path.to_owned()]);
         let apps = self.shell.apps.that_open(file_type_for(picture_for(path))).take(MAX_OPEN_WITH);
         let open_with = apps.map(|app| {
             let action = Action::OpenWith {
@@ -228,16 +258,54 @@ impl Rwm {
         items
     }
 
-    pub fn run_file_command(&mut self, command: FileCommand, path: PathBuf) {
+    pub fn run_file_command(&mut self, command: FileCommand, paths: Vec<PathBuf>) {
+        let Some(first) = paths.first().cloned() else {
+            return;
+        };
         match command {
             FileCommand::Cut | FileCommand::Copy => self.copy_files(CopiedFiles {
-                paths: vec![path],
+                paths,
                 is_cut: command == FileCommand::Cut,
             }),
-            FileCommand::CopyPath => self.copy_text(path.to_string_lossy().into_owned()),
-            FileCommand::Delete => self.run_file_work(move || files::move_to_trash(&path)),
-            FileCommand::Rename => self.ask_file_name(path),
-            FileCommand::Properties => self.show_properties(&path),
+            FileCommand::CopyPath => {
+                let lines: Vec<String> = paths.iter().map(|path| path.to_string_lossy().into_owned()).collect();
+                self.copy_text(lines.join("\n"));
+            }
+            FileCommand::Delete => self.run_file_work(move || {
+                let failures: Vec<String> = paths.iter().filter_map(|path| files::move_to_trash(path).err()).collect();
+                failures.into_iter().next().map_or(Ok(()), Err)
+            }),
+            FileCommand::Rename => self.ask_file_name(first),
+            FileCommand::Properties => self.show_properties(&first),
+        }
+    }
+
+    /// Changes which desktop icons are selected and shows it.
+    pub fn change_icons(&mut self, change: impl FnOnce(&mut Desktop)) {
+        change(&mut self.shell.desktop);
+        self.shell.needs_update = true;
+    }
+
+    /// Opens the menu of the selection below the icon the keyboard is on, as Shift+F10 does.
+    pub fn open_icon_menu_from_keyboard(&mut self) {
+        let corner = self
+            .shell
+            .desktop
+            .focused_rect()
+            .map(|rect| rect.loc + Point::from((rect.size.w / 2, rect.size.h / 2)));
+        let fallback = || {
+            self.active_output()
+                .map(|output| self.work_area(&output).loc + Point::from((40, 40)))
+        };
+        if let Some(corner) = corner.or_else(fallback) {
+            self.open_selection_menu(corner);
+        }
+    }
+
+    /// Opens every selected desktop icon.
+    pub fn open_selected_icons(&mut self) {
+        for icon in self.shell.desktop.selection() {
+            self.perform(icon.action);
         }
     }
 

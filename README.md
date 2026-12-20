@@ -43,7 +43,7 @@ ntrwm --nested
 - A switch that blocks sleep and screen locking
 - Night light with a strength and a schedule
 - A calendar with events and reminders, saved in `~/.local/share/ntrwm/calendar.ics`
-- Desktop files with open with, cut, copy, paste, rename, delete and properties
+- Desktop files with open with, cut, copy, paste, rename, delete and properties, and selecting several with Ctrl, Shift or a box
 - A New menu with about 60 file types, from Word documents and pictures to archives and scripts
 - A level on the screen while volume, microphone or brightness change
 - Window previews on the taskbar, with Alt+Tab, and in a task view
@@ -74,7 +74,11 @@ ntrwm --nested
 | Super+V | Clipboard history |
 | Super+P | Display |
 | Shift+volume keys | Change the microphone |
-| F2, Delete, Ctrl+C, Ctrl+X, Ctrl+V | Work on desktop files |
+| Ctrl+A, arrow keys, Shift+arrow keys, Home, End | Select desktop icons, or type a letter to jump to one |
+| Enter, Alt+Enter | Open the selected icons, or show properties |
+| F2, Delete, Ctrl+C, Ctrl+X, Ctrl+V | Rename, delete, copy, cut and paste desktop files |
+| Ctrl+Shift+N, F5 | New folder on the desktop, refresh |
+| Shift+F10 or Menu | Menu of the selected icons |
 | Super+L | Lock the screen |
 | Super+1 to Super+9 | Switch to a window on the taskbar |
 | Print | Take a screenshot |
