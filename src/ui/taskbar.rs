@@ -276,16 +276,14 @@ fn battery_label(percent: u8) -> String {
     format!("{percent}%")
 }
 
-/// Classic taskbars show the date and time on one line, and newer ones on two.
+/// Classic taskbars show only the time, and newer ones the date under it.
 fn clock_width(canvas: &Canvas, model: &TaskbarModel) -> i32 {
-    let (time, date) = (
-        canvas.text_width(&model.time, Weight::Regular),
-        canvas.text_width(&model.date, Weight::Regular),
-    );
+    const SPACE_PX: i32 = 10;
+    let time = canvas.text_width(&model.time, Weight::Regular);
     if is_classic(canvas) {
-        time + date + 14
+        time + 2 * SPACE_PX
     } else {
-        time.max(date) + 10
+        time.max(canvas.text_width(&model.date, Weight::Regular)) + SPACE_PX
     }
 }
 
@@ -739,7 +737,7 @@ fn draw_clock(canvas: &mut Canvas, rect: Rect, model: &TaskbarModel) {
     let width = if has_end { rect.size.w - TRAY_PADDING_PX + 2 } else { rect.size.w };
     if is_classic(canvas) && rect.size.h != VERTICAL_CLOCK_PX {
         let text = Rect::new(rect.loc + Point::from((0, 1)), (width, rect.size.h).into());
-        canvas.text(&format!("{}  {}", model.date, model.time), text, style);
+        canvas.text(&model.time, text, style);
         return;
     }
     const LINE_PX: i32 = 16;

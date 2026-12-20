@@ -82,7 +82,10 @@ impl Rwm {
     fn remember_notification(&mut self, notification: &Notification) {
         let history = &mut self.shell.notification_history;
         history.retain(|(_, old)| old.id != notification.id);
-        history.push((clock::time_label(self.config.clock_24_hours), notification.clone()));
+        history.push((
+            clock::time_label(self.config.clock_24_hours, clock::Seconds::Hidden),
+            notification.clone(),
+        ));
         if history.len() > MAX_HISTORY {
             history.remove(0);
         }

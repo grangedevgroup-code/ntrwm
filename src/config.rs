@@ -5,6 +5,7 @@ use std::{collections::BTreeMap, env, fs, io, path::PathBuf};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
+use crate::clock;
 use crate::ui::{
     taskbar::TaskbarSide,
     theme::{Look, Theme, ThemeKind},
@@ -126,7 +127,7 @@ impl Default for Config {
             taskbar_side: TaskbarSide::default().name().to_owned(),
             wallpaper: String::new(),
             terminal: String::new(),
-            clock_24_hours: true,
+            clock_24_hours: clock::locale_uses_24_hours(),
             screen_off_minutes: 10,
             lock_with_screen_off: true,
             report_repository: String::new(),

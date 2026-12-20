@@ -20,6 +20,8 @@ const MONTHS: [&str; 12] = [
 const SECONDS_PER_MINUTE: u32 = 60;
 const MINUTES_PER_HOUR: i32 = 60;
 const NOON_HOUR: i32 = 12;
+/// The year that the year field of a calendar time counts from.
+const TM_YEAR_START: i32 = 1900;
 
 fn local_time(unix_seconds: i64) -> libc::tm {
     let mut time = MaybeUninit::zeroed();
@@ -40,6 +42,27 @@ fn now() -> libc::tm {
     local_time(unix_time().as_secs() as i64)
 }
 
+/// Returns whether the user's time locale writes the time with 24 hours.
+pub fn locale_uses_24_hours() -> bool {
+    // An empty name asks for the locale the environment chooses.
+    let locale = unsafe { libc::newlocale(libc::LC_TIME_MASK, c"".as_ptr(), std::ptr::null_mut()) };
+    if locale.is_null() {
+        return true;
+    }
+    // The text belongs to the locale, so it is copied before the locale is freed.
+    let format = unsafe { std::ffi::CStr::from_ptr(libc::nl_langinfo_l(libc::T_FMT, locale)) }
+        .to_string_lossy()
+        .into_owned();
+    unsafe { libc::freelocale(locale) };
+    is_24_hour_format(&format)
+}
+
+/// Returns whether a time format has no AM or PM in it.
+fn is_24_hour_format(format: &str) -> bool {
+    const TWELVE_HOUR_FIELDS: [&str; 4] = ["%r", "%I", "%l", "%p"];
+    !TWELVE_HOUR_FIELDS.iter().any(|field| format.contains(field))
+}
+
 /// Reads the time zone again, in case the user travelled or changed it.
 pub fn refresh_time_zone() {
     unsafe extern "C" {
@@ -49,21 +72,32 @@ pub fn refresh_time_zone() {
     unsafe { tzset() }
 }
 
-/// Returns the time for the taskbar, such as 15:07:09 or 3:07:09 PM.
-pub fn time_label(use_24_hours: bool) -> String {
-    format_time(&now(), use_24_hours)
+/// Whether a time shows its seconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seconds {
+    Hidden,
+    Shown,
 }
 
-fn format_time(time: &libc::tm, use_24_hours: bool) -> String {
+/// Returns the time now, such as 15:07 or 3:07:09 PM.
+pub fn time_label(use_24_hours: bool, seconds: Seconds) -> String {
+    format_time(&now(), use_24_hours, seconds)
+}
+
+fn format_time(time: &libc::tm, use_24_hours: bool, seconds: Seconds) -> String {
+    let second = match seconds {
+        Seconds::Shown => format!(":{:02}", time.tm_sec),
+        Seconds::Hidden => String::new(),
+    };
     if use_24_hours {
-        return format!("{:02}:{:02}:{:02}", time.tm_hour, time.tm_min, time.tm_sec);
+        return format!("{:02}:{:02}{second}", time.tm_hour, time.tm_min);
     }
     let hour = match time.tm_hour % NOON_HOUR {
         0 => NOON_HOUR,
         hour => hour,
     };
     let half = if time.tm_hour < NOON_HOUR { "AM" } else { "PM" };
-    format!("{hour}:{:02}:{:02} {half}", time.tm_min, time.tm_sec)
+    format!("{hour}:{:02}{second} {half}", time.tm_min)
 }
 
 /// Returns the date for the clock tooltip, such as Friday, December 18, 2026.
@@ -77,20 +111,23 @@ fn format_date(time: &libc::tm) -> String {
         DAYS[time.tm_wday as usize],
         MONTHS[time.tm_mon as usize],
         time.tm_mday,
-        time.tm_year + 1900
+        time.tm_year + TM_YEAR_START
     )
 }
 
-/// Returns the date for the taskbar, such as 12/18/2026.
+/// Returns the date for the taskbar, such as 12/8/2026.
 pub fn short_date_label() -> String {
-    let time = now();
-    format!("{:02}/{:02}/{}", time.tm_mon + 1, time.tm_mday, time.tm_year + 1900)
+    format_short_date(&now())
+}
+
+fn format_short_date(time: &libc::tm) -> String {
+    format!("{}/{}/{}", time.tm_mon + 1, time.tm_mday, time.tm_year + TM_YEAR_START)
 }
 
 /// Returns the date and time of a file.
 pub fn moment_label(unix_seconds: i64, use_24_hours: bool) -> String {
     let time = local_time(unix_seconds);
-    format!("{}, {}", format_date(&time), format_time(&time, use_24_hours))
+    format!("{}, {}", format_date(&time), format_time(&time, use_24_hours, Seconds::Hidden))
 }
 
 pub fn current_minute() -> u64 {
@@ -112,7 +149,7 @@ pub struct Day {
 impl Day {
     fn of(time: &libc::tm) -> Self {
         Self {
-            year: time.tm_year + 1900,
+            year: time.tm_year + TM_YEAR_START,
             month: time.tm_mon + 1,
             day: time.tm_mday,
         }
@@ -167,7 +204,7 @@ impl Month {
             _ => 31,
         };
         let mut first = local_time(0);
-        (first.tm_year, first.tm_mon, first.tm_mday, first.tm_hour) = (year - 1900, month - 1, 1, NOON_HOUR);
+        (first.tm_year, first.tm_mon, first.tm_mday, first.tm_hour) = (year - TM_YEAR_START, month - 1, 1, NOON_HOUR);
         // mktime only reads the structure and fills in its weekday.
         unsafe { libc::mktime(&mut first) };
         Self {
@@ -207,7 +244,7 @@ impl CalendarView {
 
 pub fn file_name_time(unix_seconds: u64) -> String {
     let time = local_time(unix_seconds as i64);
-    let (year, month) = (time.tm_year + 1900, time.tm_mon + 1);
+    let (year, month) = (time.tm_year + TM_YEAR_START, time.tm_mon + 1);
     format!(
         "{year}-{month:02}-{:02} {:02}-{:02}-{:02}",
         time.tm_mday, time.tm_hour, time.tm_min, time.tm_sec
@@ -233,10 +270,26 @@ mod tests {
 
     #[test]
     fn midnight_and_noon_are_twelve() {
-        assert_eq!(format_time(&at(0, 5), false), "12:05:00 AM");
-        assert_eq!(format_time(&at(12, 0), false), "12:00:00 PM");
-        assert_eq!(format_time(&at(15, 7), false), "3:07:00 PM");
-        assert_eq!(format_time(&at(0, 5), true), "00:05:00");
+        assert_eq!(format_time(&at(0, 5), false, Seconds::Hidden), "12:05 AM");
+        assert_eq!(format_time(&at(12, 0), false, Seconds::Hidden), "12:00 PM");
+        assert_eq!(format_time(&at(15, 7), false, Seconds::Shown), "3:07:00 PM");
+        assert_eq!(format_time(&at(0, 5), true, Seconds::Hidden), "00:05");
+        assert_eq!(format_time(&at(0, 5), true, Seconds::Shown), "00:05:00");
+    }
+
+    #[test]
+    fn locales_with_am_and_pm_use_12_hours() {
+        assert!(!is_24_hour_format("%r"));
+        assert!(!is_24_hour_format("%I:%M:%S %p"));
+        assert!(is_24_hour_format("%T"));
+        assert!(is_24_hour_format("%H:%M:%S"));
+    }
+
+    #[test]
+    fn short_dates_have_no_leading_zeros() {
+        let mut time = at(9, 0);
+        (time.tm_mday, time.tm_mon) = (8, 2);
+        assert_eq!(format_short_date(&time), "3/8/2026");
     }
 
     #[test]

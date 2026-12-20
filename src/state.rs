@@ -84,6 +84,7 @@ use smithay::{
 use tracing::{error, warn};
 
 use crate::{
+    action::Page,
     backend::Backend,
     capture::Captures,
     clock::{self, Day},
@@ -396,21 +397,26 @@ impl Rwm {
         }
     }
 
-    /// Wakes up at the start of every second, and only once a minute while the screens are off.
+    /// Wakes up at the start of every minute, and every second while a clock with seconds is on screen.
     pub fn start_clock(&mut self) {
         if let Some(timer) = self.clock_timer.take() {
             self.handle.remove(timer);
         }
-        let timer = Timer::from_duration(clock::until_next_second());
+        let timer = Timer::from_duration(self.until_clock_changes());
         let started = self.handle.insert_source(timer, |_, (), state| {
             state.clock_ticked();
-            TimeoutAction::ToDuration(if state.idle.screens_are_off() {
-                clock::until_next_minute()
-            } else {
-                clock::until_next_second()
-            })
+            TimeoutAction::ToDuration(state.until_clock_changes())
         });
         self.clock_timer = started.inspect_err(|error| error!(%error, "The clock will not change")).ok();
+    }
+
+    fn until_clock_changes(&self) -> Duration {
+        let shows_seconds = self.shell.flyout.as_ref().is_some_and(|flyout| flyout.page() == Page::Calendar);
+        if shows_seconds && !self.idle.screens_are_off() {
+            clock::until_next_second()
+        } else {
+            clock::until_next_minute()
+        }
     }
 
     pub fn theme(&self) -> Theme {

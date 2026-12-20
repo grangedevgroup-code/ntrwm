@@ -172,6 +172,9 @@ impl Rwm {
             Some(flyout) => flyout.open_page(page),
             None => self.shell.flyout = Some(Flyout::new(page)),
         }
+        if page == Page::Calendar {
+            self.start_clock();
+        }
         self.shell.needs_update = true;
     }
 
@@ -220,7 +223,7 @@ impl Rwm {
         match page {
             Page::Quick => self.quick_rows(),
             Page::Calendar => vec![Row::Clock {
-                time: clock::time_label(self.config.clock_24_hours),
+                time: clock::time_label(self.config.clock_24_hours, clock::Seconds::Shown),
                 date: clock::date_label(),
             }]
             .into_iter()

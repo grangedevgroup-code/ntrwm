@@ -300,7 +300,7 @@ impl Rwm {
             battery_percent,
             bell: self.has_bell_button().then(|| self.bell_icon()),
             notification_count: self.shell.notification_history.len(),
-            time: clock::time_label(self.config.clock_24_hours),
+            time: clock::time_label(self.config.clock_24_hours, clock::Seconds::Hidden),
             date: clock::short_date_label(),
             is_peeking: self.shell.is_peeking,
             pressed: self.shell.pressed_task,
