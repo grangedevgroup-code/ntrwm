@@ -16,6 +16,8 @@ const ROW_PX: i32 = 36;
 const HEADER_PX: i32 = 28;
 const RAIL_PX: i32 = 48;
 const FIELD_PX: i32 = 32;
+/// Space between the search field and what is under it.
+const FIELD_GAP_PX: i32 = 8;
 const TILE_GAP_PX: i32 = 4;
 const PADDING_PX: i32 = 12;
 /// Height of the letters in the heading of the full-screen menu.
@@ -501,13 +503,21 @@ impl StartMenu {
         }
         let top = rect.loc.y + PADDING_PX;
         let list_x = rect.loc.x + RAIL_PX;
-        layout.field = Rect::new((list_x + 4, top).into(), (LIST_PX - 8, FIELD_PX).into());
-        let list_top = top + FIELD_PX + 8;
+        // The search field shows only while the user types.
+        let field_px = if self.model.search.is_empty() { 0 } else { FIELD_PX + FIELD_GAP_PX };
+        if field_px > 0 {
+            layout.field = Rect::new((list_x + 4, top).into(), (LIST_PX - 8, FIELD_PX).into());
+        }
+        let list_top = top + field_px;
         let list = Rect::new((list_x, list_top).into(), (LIST_PX, rect.loc.y + rect.size.h - list_top - 8).into());
         self.place_list(&mut layout, list, ROW_PX);
         let tiles_x = list_x + LIST_PX + PADDING_PX;
         layout.heading = Rect::new((tiles_x, top).into(), (tiles_px, FIELD_PX).into());
-        let tiles = Rect::new((tiles_x, list_top).into(), (tiles_px, list.size.h).into());
+        let tiles_top = top + FIELD_PX + FIELD_GAP_PX;
+        let tiles = Rect::new(
+            (tiles_x, tiles_top).into(),
+            (tiles_px, rect.loc.y + rect.size.h - tiles_top - 8).into(),
+        );
         self.place_pins(&mut layout, tiles, 3, (TILE_PX, TILE_PX));
         layout
     }
@@ -703,7 +713,9 @@ impl StartMenu {
         let (layout, look, scale) = (&self.layout, self.look, self.scale);
         self.panel.show(painter, layout.rect, scale, self.model.clone(), |canvas, model| {
             draw_background(canvas, look, layout);
-            draw_field(canvas, painter, layout.field, &model.search);
+            if !layout.field.is_empty() {
+                draw_field(canvas, painter, layout.field, &model.search);
+            }
             draw_heading(canvas, look, layout, model);
             if layout.picture.size.w > 0 {
                 draw_user_picture(canvas, painter, layout.picture);
