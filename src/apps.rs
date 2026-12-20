@@ -11,6 +11,8 @@ use std::{
 use crate::{config::config_folder, ui::icons::data_folders};
 
 const DESKTOP_NAME: &str = "ntrwm";
+const FOLDER_TYPE: &str = "inode/directory";
+const WEB_LINK_TYPE: &str = "x-scheme-handler/https";
 const TERMINALS: &[&str] = &[
     "foot",
     "alacritty",
@@ -82,6 +84,8 @@ pub struct App {
     window_class: String,
     is_hidden: bool,
     opens_web_links: bool,
+    /// Whether the entry says it is a program for browsing folders.
+    is_file_manager: bool,
     /// Kinds of files the program opens, each followed by a semicolon.
     file_types: String,
     starts_with_session: bool,
@@ -117,8 +121,10 @@ impl AppList {
     }
 
     pub fn browser(&self) -> Option<&App> {
-        let chosen = chosen_browser().and_then(|id| self.get(&id));
-        chosen.or_else(|| self.visible().find(|app| app.opens_web_links))
+        let chosen = chosen_apps(&[config_folder()], WEB_LINK_TYPE).into_iter().next();
+        chosen
+            .and_then(|id| self.get(&id))
+            .or_else(|| self.visible().find(|app| app.opens_web_links))
     }
 
     /// Returns visible applications that open a kind of file.
@@ -127,8 +133,15 @@ impl AppList {
             .filter(move |app| app.file_types.split(';').any(|kind| kind.starts_with(file_type)))
     }
 
+    /// Returns the folder browser the user or the system prefers, never a tool that only measures or packs folders.
     pub fn file_manager(&self) -> Option<&App> {
-        self.that_open("inode/directory").find(|app| app.category != Category::Programming)
+        self.file_manager_from(&chosen_apps(&mime_list_folders(), FOLDER_TYPE))
+    }
+
+    fn file_manager_from(&self, preferred: &[String]) -> Option<&App> {
+        let is_usable = |app: &&App| app.is_file_manager && !app.is_hidden;
+        let chosen = preferred.iter().filter_map(|id| self.get(id)).find(is_usable);
+        chosen.or_else(|| self.that_open(FOLDER_TYPE).find(is_usable))
     }
 
     pub fn terminal(&self) -> Option<&App> {
@@ -238,7 +251,8 @@ pub fn parse_app(id: String, text: &str) -> Option<App> {
         window_class: get("StartupWMClass").to_owned(),
         is_hidden: is_true("NoDisplay") || !can_run,
         file_types: get("MimeType").to_owned(),
-        opens_web_links: get("MimeType").split(';').any(|kind| kind == "x-scheme-handler/https"),
+        opens_web_links: get("MimeType").split(';').any(|kind| kind == WEB_LINK_TYPE),
+        is_file_manager: get("Categories").split(';').any(|category| category == "FileManager"),
         starts_with_session: can_run && get("X-GNOME-Autostart-enabled") != "false",
         id,
         command,
@@ -385,16 +399,36 @@ pub fn autostart_apps() -> Vec<App> {
     apps
 }
 
-/// Returns the id of the browser the user chose for web links.
-fn chosen_browser() -> Option<String> {
-    let text = fs::read_to_string(config_folder().join("mimeapps.list")).ok()?;
+/// Returns the folders that hold lists of default programs, the user's first.
+fn mime_list_folders() -> Vec<PathBuf> {
+    let data = data_folders().into_iter().map(|folder| folder.join("applications"));
+    std::iter::once(config_folder()).chain(data).collect()
+}
+
+/// Returns the ids of the programs chosen for a kind of file, the most preferred first.
+fn chosen_apps(folders: &[PathBuf], file_type: &str) -> Vec<String> {
+    let names = [format!("{DESKTOP_NAME}-mimeapps.list"), "mimeapps.list".to_owned()];
+    let lists = folders.iter().flat_map(|folder| names.iter().map(move |name| folder.join(name)));
+    let mut ids = Vec::new();
+    for text in lists.filter_map(|list| fs::read_to_string(list).ok()) {
+        for id in default_apps_in(&text, file_type) {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+    }
+    ids
+}
+
+/// Returns the programs a mimeapps list chooses for a kind of file.
+fn default_apps_in(text: &str, file_type: &str) -> Vec<String> {
     let lines = text.lines().skip_while(|line| line.trim() != "[Default Applications]").skip(1);
     let mut section = lines.take_while(|line| !line.starts_with('['));
-    let (_, files) = section.find_map(|line| line.split_once('=').filter(|(kind, _)| kind.trim() == "x-scheme-handler/https"))?;
-    files
-        .split(';')
-        .next()
-        .map(|file| file.trim().trim_end_matches(".desktop").to_owned())
+    let Some((_, files)) = section.find_map(|line| line.split_once('=').filter(|(kind, _)| kind.trim() == file_type)) else {
+        return Vec::new();
+    };
+    let ids = files.split(';').map(|file| file.trim().trim_end_matches(".desktop"));
+    ids.filter(|id| !id.is_empty()).map(str::to_owned).collect()
 }
 
 #[cfg(test)]
@@ -418,6 +452,36 @@ mod tests {
         assert_eq!(app.command, ["editor", "--new", "a b"]);
         assert_eq!(app.category, Category::Accessories);
         assert!(!app.is_hidden);
+    }
+
+    #[test]
+    fn folders_open_in_a_file_manager_and_never_in_a_disk_tool() {
+        let entry = |name: &str, categories: &str| {
+            format!("[Desktop Entry]\nType=Application\nName={name}\nExec=sh\nMimeType=inode/directory;\nCategories={categories}")
+        };
+        let disk_tool = entry("Disk Usage Analyzer", "GTK;System;Filesystem;Utility;");
+        let archiver = entry("Ark", "Qt;KDE;Utility;Archiving;");
+        let dolphin = entry("Dolphin", "Qt;KDE;System;FileTools;FileManager;");
+        let nautilus = entry("Files", "GTK;GNOME;Utility;Core;FileManager;");
+        let apps = list(&[
+            ("baobab", &disk_tool),
+            ("ark", &archiver),
+            ("dolphin", &dolphin),
+            ("nautilus", &nautilus),
+        ]);
+        let chosen = |preferred: &[&str]| {
+            let preferred: Vec<String> = preferred.iter().map(|id| (*id).to_owned()).collect();
+            apps.file_manager_from(&preferred).map(|app| app.id.clone())
+        };
+        assert_eq!(chosen(&[]).as_deref(), Some("dolphin"));
+        assert_eq!(chosen(&["ark", "baobab", "nautilus"]).as_deref(), Some("nautilus"));
+    }
+
+    #[test]
+    fn mimeapps_lists_keep_their_order() {
+        let text = "[Added Associations]\ninode/directory=wrong.desktop\n[Default Applications]\ninode/directory=a.desktop; b.desktop;\n";
+        assert_eq!(default_apps_in(text, FOLDER_TYPE), ["a", "b"]);
+        assert!(default_apps_in(text, WEB_LINK_TYPE).is_empty());
     }
 
     #[test]
