@@ -581,8 +581,8 @@ static ELEVEN_DARK: Palette = Palette {
     ..FLAT_DARK
 };
 
-/// The green that marks the selection in the Cinnamon look.
-const CINNAMON_ACCENT: Color = Color(0x35A854);
+/// The Windows blue that marks the selection and the item under the pointer in the Cinnamon look.
+const CINNAMON_ACCENT: Color = Color(0x0078D7);
 
 static CINNAMON_LIGHT: Palette = Palette {
     face: Color(0xF0F0F0),
@@ -592,14 +592,14 @@ static CINNAMON_LIGHT: Palette = Palette {
     inactive_title: Color(0xF0F0F0),
     selection: CINNAMON_ACCENT,
     selection_text: WHITE,
-    hover: Color(0xDCDCDC),
-    hover_text: Color(0x303030),
+    hover: CINNAMON_ACCENT,
+    hover_text: WHITE,
     button: Color(0xFAFAFA),
     outline: Color(0xC4C4C4),
     taskbar: Color(0xEDEDED),
     taskbar_text: Color(0x303030),
     menu: Color(0xFAFAFA),
-    menu_hover: Color(0xE6E6E6),
+    menu_hover: CINNAMON_ACCENT,
     menu_outline: Color(0xCFCFCF),
     flyout: Color(0xF7F7F7),
     flyout_outline: Color(0xCFCFCF),
@@ -617,7 +617,7 @@ static CINNAMON_DARK: Palette = Palette {
     field_text: Color(0xE8E8E8),
     selection: CINNAMON_ACCENT,
     selection_text: WHITE,
-    hover: Color(0x474747),
+    hover: CINNAMON_ACCENT,
     hover_text: WHITE,
     button: Color(0x444444),
     outline: Color(0x505050),
@@ -625,7 +625,7 @@ static CINNAMON_DARK: Palette = Palette {
     taskbar_text: Color(0xE8E8E8),
     tooltip: Color(0x2B2B2B),
     menu: Color(0x383838),
-    menu_hover: Color(0x474747),
+    menu_hover: CINNAMON_ACCENT,
     menu_outline: Color(0x262626),
     flyout: Color(0x353535),
     flyout_outline: Color(0x262626),
