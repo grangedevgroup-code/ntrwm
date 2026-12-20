@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 description = "A fast Wayland window manager with a classic 95 style desktop built in"
+license = "MIT"
 publish = false
 
 [[bin]]

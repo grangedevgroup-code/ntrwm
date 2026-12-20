@@ -37,7 +37,7 @@ ntrwm --nested
 - Built-in and own background pictures, and a Run dialog
 - Window snapping, minimize, maximize, show desktop, cascade and tile
 - Notifications, screenshots, screen lock, and turning the screen off when idle
-- X11 programs through Xwayland
+- X11 programs through Xwayland, sharp at any screen scale
 - Several screens with their own resolution and size
 - Mouse, trackpad, touchscreen and keyboard. Hold a finger on the desktop for the right-click menu
 - Settings dialog for styles, themes, screens, keyboard, mouse and power
@@ -75,4 +75,4 @@ The log of the current session is in `~/.local/state/ntrwm/session.log`. Set `NT
 
 ## License
 
-See [LICENSE](LICENSE). The bundled Liberation Sans and Selawik fonts have their own licenses in `resources/fonts`.
+ntrwm is free software under the [MIT License](LICENSE). The bundled Liberation Sans and Selawik fonts have their own licenses in `resources/fonts`.
