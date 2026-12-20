@@ -36,4 +36,5 @@ x11rb = "0.14"
 lto = "fat"
 codegen-units = 1
 panic = "abort"
-strip = true
+debug = "line-tables-only"
+strip = "none"

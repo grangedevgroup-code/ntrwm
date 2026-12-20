@@ -32,7 +32,9 @@ use smithay::{
     },
     utils::{Clock, Monotonic},
     wayland::{
+        alpha_modifier::AlphaModifierState,
         compositor::{CompositorClientState, CompositorState},
+        content_type::ContentTypeState,
         cursor_shape::CursorShapeManagerState,
         dmabuf::{DmabufGlobal, DmabufState},
         drm_syncobj::DrmSyncobjState,
@@ -41,13 +43,14 @@ use smithay::{
         fractional_scale::FractionalScaleManagerState,
         idle_inhibit::IdleInhibitManagerState,
         idle_notify::IdleNotifierState,
-        image_capture_source::{ImageCaptureSourceState, OutputCaptureSourceState},
+        image_capture_source::{ImageCaptureSourceState, OutputCaptureSourceState, ToplevelCaptureSourceState},
         image_copy_capture::ImageCopyCaptureState,
         input_method::InputMethodManagerState,
         keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState,
         output::OutputManagerState,
         pointer_constraints::PointerConstraintsState,
         pointer_gestures::PointerGesturesState,
+        pointer_warp::PointerWarpManager,
         presentation::PresentationState,
         relative_pointer::RelativePointerManagerState,
         security_context::{SecurityContext, SecurityContextState},
@@ -64,11 +67,16 @@ use smithay::{
         shm::ShmState,
         single_pixel_buffer::SinglePixelBufferState,
         socket::ListeningSocketSource,
+        tablet_manager::TabletManagerState,
         text_input::TextInputManagerState,
         viewporter::ViewporterState,
         virtual_keyboard::VirtualKeyboardManagerState,
+        virtual_pointer::VirtualPointerManagerState,
         xdg_activation::XdgActivationState,
         xdg_foreign::XdgForeignState,
+        xdg_system_bell::XdgSystemBellState,
+        xdg_toplevel_icon::XdgToplevelIconManager,
+        xdg_toplevel_tag::XdgToplevelTagManager,
         xwayland_keyboard_grab::XWaylandKeyboardGrabState,
         xwayland_shell::XWaylandShellState,
     },
@@ -81,12 +89,16 @@ use crate::{
     clock::{self, Day},
     config::Config,
     cursor::Cursors,
+    gamma_control::GammaControls,
     handlers::DndIcon,
     idle::Idle,
     input::InputState,
     lock::Lock,
+    output_management::OutputManagement,
+    screencopy::Screencopies,
     services::{Services, battery},
     shell::Shell,
+    toplevels::Toplevels,
     ui::theme::Theme,
     windows::Windows,
     xwayland::Xwayland,
@@ -132,6 +144,7 @@ pub struct Protocols {
     pub kde_decoration: KdeDecorationState,
     pub layer_shell: WlrLayerShellState,
     pub output_capture_source: OutputCaptureSourceState,
+    pub toplevel_capture_source: ToplevelCaptureSourceState,
     pub seat: SeatState<Rwm>,
     pub session_lock: SessionLockManagerState,
     pub shm: ShmState,
@@ -145,6 +158,8 @@ pub struct Protocols {
 impl Protocols {
     fn new(display: &DisplayHandle, handle: &LoopHandle<'static, Rwm>, clock: &Clock<Monotonic>) -> Self {
         // These keep working after their state object is dropped.
+        AlphaModifierState::new::<Rwm>(display);
+        ContentTypeState::new::<Rwm>(display);
         CursorShapeManagerState::new::<Rwm>(display);
         FifoManagerState::new::<Rwm>(display);
         FixesState::new::<Rwm>(display);
@@ -155,15 +170,21 @@ impl Protocols {
         OutputManagerState::new_with_xdg_output::<Rwm>(display);
         PointerConstraintsState::new::<Rwm>(display);
         PointerGesturesState::new::<Rwm>(display);
+        PointerWarpManager::new::<Rwm>(display);
         PresentationState::new::<Rwm>(display, clock.id() as u32);
         RelativePointerManagerState::new::<Rwm>(display);
         SecurityContextState::new::<Rwm, _>(display, is_trusted);
         SinglePixelBufferState::new::<Rwm>(display);
+        TabletManagerState::new::<Rwm>(display);
         TextInputManagerState::new::<Rwm>(display);
         ViewporterState::new::<Rwm>(display);
         VirtualKeyboardManagerState::new::<Rwm, _>(display, is_trusted);
+        VirtualPointerManagerState::new::<Rwm, _>(display, is_trusted);
         XWaylandKeyboardGrabState::new::<Rwm>(display);
         XdgDecorationState::new::<Rwm>(display);
+        XdgSystemBellState::new::<Rwm>(display);
+        XdgToplevelIconManager::new::<Rwm>(display);
+        XdgToplevelTagManager::new::<Rwm>(display);
 
         let primary_selection = PrimarySelectionState::new::<Rwm>(display);
         Self {
@@ -180,6 +201,7 @@ impl Protocols {
             kde_decoration: KdeDecorationState::new::<Rwm>(display, KdeMode::Server),
             layer_shell: WlrLayerShellState::new::<Rwm>(display),
             output_capture_source: OutputCaptureSourceState::new::<Rwm>(display),
+            toplevel_capture_source: ToplevelCaptureSourceState::new_with_filter::<Rwm, _>(display, is_trusted),
             seat: SeatState::new(),
             session_lock: SessionLockManagerState::new::<Rwm, _>(display, is_trusted),
             shm: ShmState::new::<Rwm>(display, Vec::new()),
@@ -213,6 +235,10 @@ pub struct Rwm {
     pub lock: Lock,
     pub idle: Idle,
     pub captures: Captures,
+    pub toplevels: Toplevels,
+    pub screencopies: Screencopies,
+    pub output_management: OutputManagement,
+    pub gamma_controls: GammaControls,
     pub xwayland: Xwayland,
     pub services: Services,
     /// Programs started by the desktop that still run.
@@ -245,6 +271,10 @@ impl Rwm {
         let display_handle = display.handle();
         let clock = Clock::new();
         let mut protocols = Protocols::new(&display_handle, &handle, &clock);
+        let toplevels = Toplevels::new(&display_handle);
+        crate::screencopy::create_global(&display_handle);
+        crate::output_management::create_globals(&display_handle);
+        crate::gamma_control::create_global(&display_handle);
         let socket_name = listen(display, &handle)?;
 
         let mut seat = protocols.seat.new_wl_seat(&display_handle, "seat0");
@@ -278,6 +308,10 @@ impl Rwm {
             lock: Lock::default(),
             idle: Idle::default(),
             captures: Captures::default(),
+            toplevels,
+            screencopies: Screencopies::default(),
+            output_management: OutputManagement::default(),
+            gamma_controls: GammaControls::default(),
             xwayland: Xwayland::default(),
             services,
             children: Vec::new(),
@@ -311,6 +345,9 @@ impl Rwm {
             self.queue_redraw_all();
         }
         self.restart_lock_program_if_gone();
+        self.publish_toplevels();
+        self.publish_output_heads();
+        self.drop_gamma_controls_of_removed_screens();
         if HAS_CLOSED_CLIENT.swap(false, Ordering::AcqRel) {
             self.keep_lost_clipboard();
         }

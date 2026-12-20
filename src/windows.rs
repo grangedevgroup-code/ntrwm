@@ -158,6 +158,8 @@ pub struct Windows {
     cascade_step: i32,
     /// Windows that Show Desktop hid and will bring back.
     pub hidden_by_show_desktop: Vec<WindowId>,
+    /// Surfaces whose program set an icon that applies at their next commit.
+    pub icons_waiting_for_commit: Vec<WlSurface>,
 }
 
 impl Windows {
@@ -292,7 +294,11 @@ impl Rwm {
             WindowSurface::X11(surface) => (surface.title(), surface.class()),
         };
         let app = self.shell.apps.for_window(&app_id);
-        managed.icon = app.map_or_else(|| app_id.to_lowercase(), |app| app.icon.clone());
+        let program_icon = match managed.window.underlying_surface() {
+            WindowSurface::Wayland(toplevel) => crate::extensions::program_icon(toplevel.wl_surface()),
+            WindowSurface::X11(_) => None,
+        };
+        managed.icon = program_icon.unwrap_or_else(|| app.map_or_else(|| app_id.to_lowercase(), |app| app.icon.clone()));
         let fallback = app.map_or_else(|| app_id.clone(), |app| app.name.clone());
         managed.title = if title.is_empty() { fallback } else { title };
         managed.app_id = app_id;
@@ -452,7 +458,7 @@ impl Rwm {
         self.queue_redraw_all();
     }
 
-    fn parent_of(&self, managed: &ManagedWindow) -> Option<WindowId> {
+    pub fn parent_of(&self, managed: &ManagedWindow) -> Option<WindowId> {
         let parent = match managed.window.underlying_surface() {
             WindowSurface::Wayland(toplevel) => self.windows.id_of(&toplevel.parent()?),
             WindowSurface::X11(surface) => {
@@ -797,6 +803,7 @@ impl Rwm {
         for id in dead {
             self.forget_window(id);
         }
+        self.windows.icons_waiting_for_commit.retain(|surface| surface.alive());
     }
 }
 

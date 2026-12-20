@@ -101,6 +101,38 @@ impl Backend {
         }
     }
 
+    /// Returns whether a screen shows a picture.
+    pub fn is_screen_on(&self, output: &Output) -> bool {
+        match self {
+            Backend::Screens(screens) => screens.is_screen_on(output),
+            Backend::None | Backend::Nested(_) => true,
+        }
+    }
+
+    /// Turns one screen off or on and returns whether that worked.
+    pub fn set_screen_power(&mut self, output: &Output, should_be_on: bool) -> bool {
+        match self {
+            Backend::Screens(screens) => screens.set_screen_power(output, should_be_on),
+            Backend::None | Backend::Nested(_) => false,
+        }
+    }
+
+    /// Returns how many entries each color table of a screen has, when its colors can be changed.
+    pub fn gamma_size(&self, output: &Output) -> Option<u32> {
+        match self {
+            Backend::Screens(screens) => screens.gamma_size(output),
+            Backend::None | Backend::Nested(_) => None,
+        }
+    }
+
+    /// Sets or clears the color tables a program chose for a screen and returns whether that worked.
+    pub fn set_program_gamma(&mut self, output: &Output, tables: Option<crate::gamma_control::GammaTables>) -> bool {
+        match self {
+            Backend::Screens(screens) => screens.set_program_gamma(output, tables),
+            Backend::None | Backend::Nested(_) => false,
+        }
+    }
+
     pub fn is_none(&self) -> bool {
         matches!(self, Backend::None)
     }

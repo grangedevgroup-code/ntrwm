@@ -7,7 +7,7 @@ use smithay::{
         allocator::{Fourcc, Modifier},
         drm::DrmNode,
         renderer::{
-            Bind, ExportMem, Offscreen,
+            Bind, Blit, Color32F, ExportMem, Offscreen, TextureFilter,
             damage::OutputDamageTracker,
             gles::{GlesRenderbuffer, GlesRenderer},
         },
@@ -17,7 +17,11 @@ use smithay::{
     utils::{Buffer, Physical, Rectangle, Size, Transform},
     wayland::{
         dmabuf::get_dmabuf,
-        image_capture_source::{ImageCaptureSource, ImageCaptureSourceHandler, OutputCaptureSourceHandler, OutputCaptureSourceState},
+        foreign_toplevel_list::ForeignToplevelHandle,
+        image_capture_source::{
+            ImageCaptureSource, ImageCaptureSourceHandler, OutputCaptureSourceHandler, OutputCaptureSourceState,
+            ToplevelCaptureSourceHandler, ToplevelCaptureSourceState,
+        },
         image_copy_capture::{
             BufferConstraints, CaptureFailureReason, DmabufConstraints, Frame, ImageCopyCaptureHandler, ImageCopyCaptureState, Session,
             SessionRef,
@@ -28,14 +32,42 @@ use smithay::{
 use tracing::{debug, warn};
 
 use crate::services::{ServiceEvent, send};
-use crate::{config::home_folder, state::Rwm, ui::canvas::BYTES_PER_PIXEL};
+use crate::{action::WindowId, config::home_folder, state::Rwm, ui::canvas::BYTES_PER_PIXEL};
 
 /// Pixel formats a graphics card can draw, each with its memory layouts.
 pub type GpuFormats = Vec<(Fourcc, Vec<Modifier>)>;
 type CaptureError = Box<dyn std::error::Error>;
 
+/// Why a frame could not be captured.
+pub(crate) enum CaptureFailure {
+    /// The window changed size, so the program needs a new buffer.
+    Resized,
+    /// The window closed.
+    Gone,
+    Other(CaptureError),
+}
+
+impl From<CaptureError> for CaptureFailure {
+    fn from(error: CaptureError) -> Self {
+        Self::Other(error)
+    }
+}
+
+impl From<&str> for CaptureFailure {
+    fn from(error: &str) -> Self {
+        Self::Other(error.into())
+    }
+}
+
+/// What a program captures, kept in the user data of its capture source.
+#[derive(Clone)]
+pub enum CaptureTarget {
+    Screen(WeakOutput),
+    Window(WindowId),
+}
+
 struct Request {
-    output: Output,
+    target: CaptureTarget,
     session: SessionRef,
     frame: Frame,
     /// The first frame is taken at once. Later ones wait until the screen changes.
@@ -52,37 +84,154 @@ pub struct Captures {
 }
 
 impl Rwm {
-    /// Answers the requests for a screen after it was drawn.
+    /// Answers the requests for a screen, and for the windows on it, after it was drawn.
     pub fn complete_captures(&mut self, output: &Output, has_changed: bool) {
         let requests = std::mem::take(&mut self.captures.requests);
-        let is_due = |request: &Request| request.output == *output && (has_changed || request.is_first);
-        let (due, waiting): (Vec<_>, Vec<_>) = requests.into_iter().partition(is_due);
+        let (due, waiting): (Vec<_>, Vec<_>) = requests
+            .into_iter()
+            .partition(|request| self.is_capture_due(request, output, has_changed));
         self.captures.requests = waiting;
         for request in due {
             let with_cursor = request.session.draw_cursor();
             let buffer = request.frame.buffer();
-            match self.draw_to_buffer(output, &buffer, with_cursor) {
+            let result = match &request.target {
+                CaptureTarget::Screen(_) => self.draw_to_buffer(output, None, &buffer, with_cursor),
+                CaptureTarget::Window(id) => self.draw_window_to_buffer(*id, &request.session, &buffer),
+            };
+            match result {
                 Ok(()) => request.frame.success(Transform::Normal, None, self.now()),
-                Err(error) => {
+                Err(CaptureFailure::Resized) => request.frame.fail(CaptureFailureReason::BufferConstraints),
+                Err(CaptureFailure::Gone) => request.frame.fail(CaptureFailureReason::Stopped),
+                Err(CaptureFailure::Other(error)) => {
                     warn!(%error, "Could not capture the screen");
                     request.frame.fail(CaptureFailureReason::Unknown);
                 }
             }
         }
+        self.complete_screencopies(output, has_changed);
     }
 
-    fn draw_to_buffer(&mut self, output: &Output, buffer: &WlBuffer, with_cursor: bool) -> Result<(), CaptureError> {
+    fn is_capture_due(&self, request: &Request, output: &Output, has_changed: bool) -> bool {
+        let is_fresh = has_changed || request.is_first;
+        match &request.target {
+            CaptureTarget::Screen(screen) => screen.upgrade().as_ref() == Some(output) && is_fresh,
+            CaptureTarget::Window(id) => match self.windows.get(*id) {
+                None => true,
+                Some(_) => self.output_of(*id).as_ref() == Some(output) && is_fresh,
+            },
+        }
+    }
+
+    /// Draws a screen, or the part of it in a region, into a buffer that a program shared.
+    pub(crate) fn draw_to_buffer(
+        &mut self,
+        output: &Output,
+        region: Option<Rectangle<i32, Physical>>,
+        buffer: &WlBuffer,
+        with_cursor: bool,
+    ) -> Result<(), CaptureFailure> {
         let size = screen_pixels(output).ok_or("the screen has no mode")?;
+        let region = region.unwrap_or(Rectangle::from_size(size));
+        let mut backend = std::mem::take(&mut self.backend);
+        let result = backend.with_renderer(|renderer| {
+            let dmabuf = get_dmabuf(buffer).ok().cloned();
+            if region.size == size
+                && let Some(mut dmabuf) = dmabuf
+            {
+                return self.draw_screen(renderer, &mut dmabuf, output, size, with_cursor);
+            }
+            let screen_area = Rectangle::from_size(Size::<i32, Buffer>::from((size.w, size.h)));
+            let mut screen: GlesRenderbuffer = renderer.create_buffer(Fourcc::Argb8888, screen_area.size)?;
+            self.draw_screen(renderer, &mut screen, output, size, with_cursor)?;
+            let from = renderer.bind(&mut screen)?;
+            if let Some(mut dmabuf) = dmabuf {
+                let mut to = renderer.bind(&mut dmabuf)?;
+                let target = Rectangle::from_size(region.size);
+                renderer.blit(&from, &mut to, region, target, TextureFilter::Nearest)?.wait()?;
+                return Ok(());
+            }
+            let area = Rectangle::new((region.loc.x, region.loc.y).into(), (region.size.w, region.size.h).into());
+            let mapping = renderer.copy_framebuffer(&from, area, Fourcc::Argb8888)?;
+            let pixels = renderer.map_texture(&mapping)?.to_vec();
+            with_buffer_contents_mut(buffer, |target, length, data| {
+                copy_rows(&pixels, region.size, target, length, &data)
+            })?
+        });
+        self.backend = backend;
+        Ok(result.unwrap_or_else(|| Err("no graphics card is available".into()))?)
+    }
+
+    /// Draws one window, without the desktop around it, into a buffer of its size.
+    fn draw_window_to_buffer(&mut self, id: WindowId, session: &SessionRef, buffer: &WlBuffer) -> Result<(), CaptureFailure> {
+        let Some(size) = self.window_pixels(id) else {
+            return Err(CaptureFailure::Gone);
+        };
+        if buffer_size(buffer) != Some(size) {
+            if let Some(constraints) = self.window_constraints(id) {
+                session.update_constraints(constraints);
+            }
+            return Err(CaptureFailure::Resized);
+        }
         let mut backend = std::mem::take(&mut self.backend);
         let result = backend.with_renderer(|renderer| {
             if let Ok(dmabuf) = get_dmabuf(buffer) {
-                return self.draw_screen(renderer, &mut dmabuf.clone(), output, size, with_cursor);
+                return self.draw_window(renderer, &mut dmabuf.clone(), id, size);
             }
-            let pixels = self.read_screen(renderer, output, size, with_cursor)?;
+            let area = Rectangle::from_size(Size::<i32, Buffer>::from((size.w, size.h)));
+            let mut target: GlesRenderbuffer = renderer.create_buffer(Fourcc::Argb8888, area.size)?;
+            self.draw_window(renderer, &mut target, id, size)?;
+            let framebuffer = renderer.bind(&mut target)?;
+            let mapping = renderer.copy_framebuffer(&framebuffer, area, Fourcc::Argb8888)?;
+            let pixels = renderer.map_texture(&mapping)?.to_vec();
             with_buffer_contents_mut(buffer, |target, length, data| copy_rows(&pixels, size, target, length, &data))?
         });
         self.backend = backend;
-        result.unwrap_or_else(|| Err("no graphics card is available".into()))
+        Ok(result.unwrap_or_else(|| Err("no graphics card is available".into()))?)
+    }
+
+    fn draw_window<T>(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        target: &mut T,
+        id: WindowId,
+        size: Size<i32, Physical>,
+    ) -> Result<(), CaptureError>
+    where
+        GlesRenderer: Bind<T>,
+    {
+        let scale = self.window_scale(id);
+        let elements = self.window_elements(renderer, id, scale);
+        let mut tracker = OutputDamageTracker::new(size, scale, Transform::Normal);
+        let mut framebuffer = renderer.bind(target)?;
+        let drawn = tracker.render_output(renderer, &mut framebuffer, 0, &elements, Color32F::TRANSPARENT)?;
+        drawn.sync.wait()?;
+        Ok(())
+    }
+
+    /// Returns the scale of the screen a window is on, which its pictures are drawn for.
+    fn window_scale(&self, id: WindowId) -> f64 {
+        let output = self.output_of(id).or_else(|| self.active_output());
+        output.map_or(1.0, |output| output.current_scale().fractional_scale())
+    }
+
+    fn window_pixels(&self, id: WindowId) -> Option<Size<i32, Physical>> {
+        let size = self.windows.get(id)?.window.geometry().size;
+        let pixels = size.to_f64().to_physical(self.window_scale(id)).to_i32_round();
+        (pixels.w > 0 && pixels.h > 0).then_some(pixels)
+    }
+
+    fn window_constraints(&self, id: WindowId) -> Option<BufferConstraints> {
+        let size = self.window_pixels(id)?;
+        Some(self.constraints_for(size))
+    }
+
+    pub(crate) fn constraints_for(&self, size: Size<i32, Physical>) -> BufferConstraints {
+        let dma = self.captures.gpu.clone().map(|(node, formats)| DmabufConstraints { node, formats });
+        BufferConstraints {
+            size: (size.w, size.h).into(),
+            shm: vec![Format::Argb8888, Format::Xrgb8888],
+            dma,
+        }
     }
 
     fn draw_screen<T>(
@@ -149,7 +298,16 @@ fn write_screenshot(mut pixels: Vec<u8>, size: Size<i32, Physical>) -> Result<Pa
     Ok(path)
 }
 
-fn screen_pixels(output: &Output) -> Option<Size<i32, Physical>> {
+/// Returns the size of a buffer that a program shares for a capture.
+pub(crate) fn buffer_size(buffer: &WlBuffer) -> Option<Size<i32, Physical>> {
+    if let Ok(dmabuf) = get_dmabuf(buffer) {
+        let size = smithay::backend::allocator::Buffer::size(dmabuf);
+        return Some((size.w, size.h).into());
+    }
+    smithay::wayland::shm::with_buffer_contents(buffer, |_, _, data| Size::from((data.width, data.height))).ok()
+}
+
+pub(crate) fn screen_pixels(output: &Output) -> Option<Size<i32, Physical>> {
     Some(output.current_transform().transform_size(output.current_mode()?.size))
 }
 
@@ -197,12 +355,24 @@ impl OutputCaptureSourceHandler for Rwm {
     }
 
     fn output_source_created(&mut self, source: ImageCaptureSource, output: &Output) {
-        source.user_data().insert_if_missing(|| output.downgrade());
+        source.user_data().insert_if_missing(|| CaptureTarget::Screen(output.downgrade()));
     }
 }
 
-fn captured_output(source: &ImageCaptureSource) -> Option<Output> {
-    source.user_data().get::<WeakOutput>()?.upgrade()
+impl ToplevelCaptureSourceHandler for Rwm {
+    fn toplevel_capture_source_state(&mut self) -> &mut ToplevelCaptureSourceState {
+        &mut self.protocols.toplevel_capture_source
+    }
+
+    fn toplevel_source_created(&mut self, source: ImageCaptureSource, toplevel: ForeignToplevelHandle) {
+        if let Some(id) = crate::toplevels::window_of(&toplevel) {
+            source.user_data().insert_if_missing(|| CaptureTarget::Window(id));
+        }
+    }
+}
+
+fn capture_target(source: &ImageCaptureSource) -> Option<CaptureTarget> {
+    source.user_data().get::<CaptureTarget>().cloned()
 }
 
 impl ImageCopyCaptureHandler for Rwm {
@@ -211,13 +381,10 @@ impl ImageCopyCaptureHandler for Rwm {
     }
 
     fn capture_constraints(&mut self, source: &ImageCaptureSource) -> Option<BufferConstraints> {
-        let size = screen_pixels(&captured_output(source)?)?;
-        let dma = self.captures.gpu.clone().map(|(node, formats)| DmabufConstraints { node, formats });
-        Some(BufferConstraints {
-            size: (size.w, size.h).into(),
-            shm: vec![Format::Argb8888, Format::Xrgb8888],
-            dma,
-        })
+        match capture_target(source)? {
+            CaptureTarget::Screen(output) => Some(self.constraints_for(screen_pixels(&output.upgrade()?)?)),
+            CaptureTarget::Window(id) => self.window_constraints(id),
+        }
     }
 
     fn new_session(&mut self, session: Session) {
@@ -231,18 +398,29 @@ impl ImageCopyCaptureHandler for Rwm {
     }
 
     fn frame(&mut self, session: &SessionRef, frame: Frame) {
-        let Some(output) = captured_output(&session.source()) else {
+        let Some(target) = capture_target(&session.source()) else {
             frame.fail(CaptureFailureReason::Stopped);
             return;
+        };
+        let output = match &target {
+            CaptureTarget::Screen(output) => output.upgrade(),
+            CaptureTarget::Window(id) => self.output_of(*id),
         };
         let is_first = !self.captures.seen.contains(session);
         if is_first {
             self.captures.seen.push(session.clone());
-            debug!(output = output.name(), "A program started to capture the screen");
-            self.backend.queue_redraw(&output);
+            debug!("A program started a capture");
+        }
+        match output {
+            Some(output) => self.backend.queue_redraw(&output),
+            None if matches!(target, CaptureTarget::Screen(_)) => {
+                frame.fail(CaptureFailureReason::Stopped);
+                return;
+            }
+            None => {}
         }
         self.captures.requests.push(Request {
-            output,
+            target,
             session: session.clone(),
             frame,
             is_first,

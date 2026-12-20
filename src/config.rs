@@ -12,8 +12,8 @@ use crate::ui::{
 
 const FOLDER_NAME: &str = "ntrwm";
 const FILE_NAME: &str = "config.toml";
-const MIN_SCALE: f64 = 0.5;
-const MAX_SCALE: f64 = 4.0;
+pub const MIN_SCALE: f64 = 0.5;
+pub const MAX_SCALE: f64 = 4.0;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -32,6 +32,8 @@ pub struct Config {
     /// Minutes without input before the screen turns off. Zero means never.
     pub screen_off_minutes: u32,
     pub lock_with_screen_off: bool,
+    /// GitHub repository in the form owner/name that receives crash reports. Empty keeps reports on this computer.
+    pub report_repository: String,
     /// Programs on the Start menu by the name of their desktop entry. Missing means a first selection.
     pub start_pins: Option<Vec<String>>,
     pub taskbar_pins: Option<Vec<String>>,
@@ -127,6 +129,7 @@ impl Default for Config {
             clock_24_hours: true,
             screen_off_minutes: 10,
             lock_with_screen_off: true,
+            report_repository: String::new(),
             start_pins: None,
             taskbar_pins: None,
             desktop: DesktopSettings::default(),

@@ -65,6 +65,7 @@ use tracing::{error, info, warn};
 use super::Backend;
 use crate::{
     config::{Display, Pointer},
+    gamma_control::GammaTables,
     night_light::{NEUTRAL, Warmth, gamma_table},
     render::ScreenElement,
     state::Rwm,
@@ -107,6 +108,10 @@ struct Screen {
     needs_redraw: bool,
     /// Set from drawing a frame until the screen shows it.
     is_waiting: bool,
+    /// Set while a program keeps this screen turned off.
+    is_powered_off: bool,
+    /// Color tables a program set, which replace night light on this screen.
+    program_gamma: Option<GammaTables>,
 }
 
 struct Card {
@@ -312,7 +317,12 @@ impl ScreenBackend {
     fn apply_warmth(&self) {
         for card in self.cards.values() {
             for (crtc, screen) in &card.screens {
-                if let Err(error) = set_gamma(card.manager.device(), *crtc, self.warmth) {
+                let device = card.manager.device();
+                let result = match &screen.program_gamma {
+                    Some([red, green, blue]) => device.set_gamma(*crtc, red, green, blue),
+                    None => set_gamma(device, *crtc, self.warmth),
+                };
+                if let Err(error) = result {
                     warn!(%error, name = screen.output.name(), "The colors of a screen could not be changed");
                 }
             }
@@ -346,6 +356,64 @@ impl ScreenBackend {
         true
     }
 
+    /// Returns whether a screen shows a picture.
+    pub fn is_screen_on(&self, output: &Output) -> bool {
+        let screen = self
+            .cards
+            .values()
+            .flat_map(|card| card.screens.values())
+            .find(|screen| screen.output == *output);
+        !self.is_off && screen.is_none_or(|screen| !screen.is_powered_off)
+    }
+
+    /// Turns one screen off or on and returns whether that screen exists.
+    pub fn set_screen_power(&mut self, output: &Output, should_be_on: bool) -> bool {
+        let Some(screen) = self.screens_mut().find(|screen| screen.output == *output) else {
+            return false;
+        };
+        screen.is_powered_off = !should_be_on;
+        if should_be_on {
+            screen.drm_output.reset_buffers();
+            screen.needs_redraw = true;
+        } else {
+            if let Err(error) = screen.drm_output.with_compositor(|compositor| compositor.clear()) {
+                warn!(%error, "Could not turn a screen off");
+            }
+            screen.is_waiting = false;
+        }
+        true
+    }
+
+    /// Returns how many entries each color table of a screen has.
+    pub fn gamma_size(&self, output: &Output) -> Option<u32> {
+        self.cards.values().find_map(|card| {
+            let (crtc, _) = card.screens.iter().find(|(_, screen)| screen.output == *output)?;
+            let length = card.manager.device().get_crtc(*crtc).ok()?.gamma_length();
+            (length > 0).then_some(length)
+        })
+    }
+
+    /// Sets or clears the color tables a program chose for a screen and returns whether the card took them.
+    pub fn set_program_gamma(&mut self, output: &Output, tables: Option<GammaTables>) -> bool {
+        let warmth = self.warmth;
+        for card in self.cards.values_mut() {
+            let device = card.manager.device();
+            let Some((crtc, screen)) = card.screens.iter_mut().find(|(_, screen)| screen.output == *output) else {
+                continue;
+            };
+            let result = match &tables {
+                Some([red, green, blue]) => device.set_gamma(*crtc, red, green, blue),
+                None => set_gamma(device, *crtc, warmth),
+            };
+            screen.program_gamma = tables;
+            if let Err(error) = &result {
+                warn!(%error, name = output.name(), "The colors of a screen could not be changed");
+            }
+            return result.is_ok();
+        }
+        false
+    }
+
     pub fn turn_on(&mut self) {
         self.is_off = false;
         for screen in self.screens_mut() {
@@ -363,7 +431,7 @@ impl ScreenBackend {
         let mut drawn = Vec::new();
         for (node, card) in &mut self.cards {
             for (crtc, screen) in &mut card.screens {
-                if !screen.needs_redraw || screen.is_waiting {
+                if !screen.needs_redraw || screen.is_waiting || screen.is_powered_off {
                     continue;
                 }
                 screen.needs_redraw = false;
@@ -773,6 +841,8 @@ impl ScreenBackend {
                 feedback,
                 needs_redraw: true,
                 is_waiting: false,
+                is_powered_off: false,
+                program_gamma: None,
             },
         );
         Ok(())

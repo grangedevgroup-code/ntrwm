@@ -241,6 +241,23 @@ where
 
 impl Rwm {
     /// Returns everything visible on a screen and the color behind it.
+    /// Returns the pictures of one window with its content at the top left corner, for capturing it alone.
+    pub fn window_elements<R>(&self, renderer: &mut R, id: crate::action::WindowId, scale: f64) -> Vec<ScreenElement<R>>
+    where
+        R: GlesAccess + ImportAll + ImportMem,
+        R::TextureId: Clone + Send + 'static,
+    {
+        let Some(managed) = self.windows.get(id) else {
+            return Vec::new();
+        };
+        let window = &managed.window;
+        let position = (Point::default() - window.geometry().loc)
+            .to_f64()
+            .to_physical(scale)
+            .to_i32_round();
+        AsRenderElements::<R>::render_elements::<ScreenElement<R>>(window, renderer, position, Scale::from(scale), 1.0)
+    }
+
     pub fn screen_elements<R>(&mut self, renderer: &mut R, output: &Output, with_cursor: bool) -> (Vec<ScreenElement<R>>, Color32F)
     where
         R: GlesAccess + ImportAll + ImportMem,

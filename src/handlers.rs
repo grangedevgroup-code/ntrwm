@@ -127,6 +127,7 @@ impl CompositorHandler for Rwm {
         self.popup_committed(surface);
         self.layer_committed(surface);
         self.pointer_picture_committed(surface);
+        self.icon_committed(surface);
         self.queue_redraw_for(surface);
     }
 }

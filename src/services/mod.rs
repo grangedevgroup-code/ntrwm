@@ -231,14 +231,14 @@ impl Services {
     }
 
     pub fn notification_closed(&self, id: u32, reason: CloseReason) {
-        if let Some(bus) = &self.notifications {
-            bus.send_closed(id, reason);
+        if let Some(bus) = self.notifications.clone() {
+            self.run(move |_| bus.send_closed(id, reason));
         }
     }
 
     pub fn notification_action(&self, id: u32, action: String) {
-        if let Some(bus) = &self.notifications {
-            bus.send_action(id, &action);
+        if let Some(bus) = self.notifications.clone() {
+            self.run(move |_| bus.send_action(id, &action));
         }
     }
 

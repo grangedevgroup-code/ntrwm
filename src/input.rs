@@ -167,9 +167,23 @@ impl Rwm {
                     touch.cancel(self);
                 }
             }
-            InputEvent::TabletToolAxis { event } => self.tablet_moved(&event),
-            InputEvent::TabletToolProximity { event } => self.tablet_moved(&event),
+            InputEvent::DeviceAdded { device } => self.tablet_device_changed::<B>(&device, true),
+            InputEvent::DeviceRemoved { device } => self.tablet_device_changed::<B>(&device, false),
+            InputEvent::TabletToolAxis { event } => {
+                if !self.tablet_moved_or_entered(&event, None) {
+                    self.tablet_moved(&event);
+                }
+            }
+            InputEvent::TabletToolProximity { event } => {
+                if !self.tablet_proximity_changed(&event) {
+                    self.tablet_moved(&event);
+                }
+            }
+            InputEvent::TabletToolButton { event } => self.tablet_button_changed(&event),
             InputEvent::TabletToolTip { event } => {
+                if self.tablet_tip_changed(&event) {
+                    return;
+                }
                 self.tablet_moved(&event);
                 let state = if event.tip_state() == TabletToolTipState::Down {
                     ButtonState::Pressed
@@ -183,7 +197,7 @@ impl Rwm {
     }
 
     /// Returns a position that the device gave as a share of its own size.
-    fn position_on_screen<B: InputBackend>(&self, event: &impl AbsolutePositionEvent<B>) -> Option<Point<f64, Logical>> {
+    pub fn position_on_screen<B: InputBackend>(&self, event: &impl AbsolutePositionEvent<B>) -> Option<Point<f64, Logical>> {
         // Touch screens are part of the built-in display when there is one.
         let built_in = self.space.outputs().find(|output| output.name().starts_with("eDP"));
         let output = built_in.or_else(|| self.space.outputs().next())?;

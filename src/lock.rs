@@ -2,6 +2,8 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    env, fs,
+    path::PathBuf,
     time::Duration,
 };
 
@@ -19,6 +21,12 @@ use crate::state::Rwm;
 
 /// How long the lock program may take until its window appears.
 const LOCK_PROGRAM_START_TIME: Duration = Duration::from_secs(3);
+const LOCK_MARKER_NAME: &str = "ntrwm-locked";
+
+/// Returns the file whose presence means the screen was locked when the desktop stopped.
+fn lock_marker() -> Option<PathBuf> {
+    env::var_os("XDG_RUNTIME_DIR").map(|folder| PathBuf::from(folder).join(LOCK_MARKER_NAME))
+}
 
 #[derive(Default)]
 pub struct Lock {
@@ -75,6 +83,39 @@ impl Lock {
 }
 
 impl Rwm {
+    /// Locks the screen at start when the desktop stopped while it was locked.
+    pub fn resume_lock(&mut self) {
+        let was_locked = lock_marker().is_some_and(|marker| marker.exists());
+        if self.backend.is_nested() || !was_locked {
+            return;
+        }
+        warn!("The desktop started again while the screen was locked, so it stays locked");
+        self.lock.is_locked = true;
+        self.start_lock_program();
+    }
+
+    /// Removes the lock mark when the desktop closes on purpose.
+    pub fn forget_lock(&self) {
+        self.remember_lock(false);
+    }
+
+    fn remember_lock(&self, is_locked: bool) {
+        let Some(marker) = lock_marker().filter(|_| !self.backend.is_nested()) else {
+            return;
+        };
+        let result = if is_locked {
+            fs::write(&marker, b"")
+        } else {
+            fs::remove_file(&marker)
+        };
+        match result {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                warn!(%error, "Could not note whether the screen is locked");
+            }
+            _ => {}
+        }
+    }
+
     /// Starts the lock program again if it crashed, so the user can still type the password.
     pub fn restart_lock_program_if_gone(&mut self) {
         if !self.lock.is_abandoned() || std::mem::replace(&mut self.lock.is_restart_planned, true) {
@@ -104,6 +145,7 @@ impl SessionLockHandler for Rwm {
         self.close_popups();
         self.cancel_drag();
         self.lock.is_locked = true;
+        self.remember_lock(true);
         self.lock.surfaces.clear();
         let screens = self.space.outputs().map(Output::name).collect();
         self.lock.confirmation = Some((confirmation, screens));
@@ -113,6 +155,7 @@ impl SessionLockHandler for Rwm {
 
     fn unlock(&mut self) {
         self.lock = Lock::default();
+        self.remember_lock(false);
         self.update_keyboard_focus();
         self.refresh_pointer_focus();
         self.queue_redraw_all();

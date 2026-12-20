@@ -1,15 +1,20 @@
 #!/bin/sh
-# Starts ntrwm from a login screen or a text console and keeps the log of the last two sessions.
+# Starts ntrwm from a login screen or a text console and starts it again when it crashes or stops responding.
 set -u
 
 export XDG_CURRENT_DESKTOP=ntrwm
 export XDG_SESSION_DESKTOP=ntrwm
 export XDG_SESSION_TYPE=wayland
 
+# Crashes allowed within the window below before the session gives up.
+max_restarts=3
+restart_window_seconds=60
+
 log_folder="${XDG_STATE_HOME:-$HOME/.local/state}/ntrwm"
+log="$log_folder/session.log"
 mkdir -p "$log_folder"
-if [ -f "$log_folder/session.log" ]; then
-    mv -f "$log_folder/session.log" "$log_folder/previous-session.log"
+if [ -f "$log" ]; then
+    mv -f "$log" "$log_folder/previous-session.log"
 fi
 
 bus_process=""
@@ -20,15 +25,45 @@ if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
     export DBUS_SESSION_BUS_ADDRESS
 fi
 
-ntrwm --screens 2>"$log_folder/session.log" &
-desktop=$!
-trap 'kill "$desktop" 2>/dev/null' HUP INT TERM
-wait "$desktop"
-status=$?
-# A signal ends the wait before the desktop is gone.
-while kill -0 "$desktop" 2>/dev/null; do
+# Sends crash reports that waited, for example for a network or a gh sign-in.
+ntrwm --send-reports 2>>"$log" &
+
+desktop=""
+is_stopping=0
+trap 'is_stopping=1; [ -n "$desktop" ] && kill "$desktop" 2>/dev/null' HUP INT TERM
+
+restarts=0
+window_start=$(date +%s)
+while :; do
+    ntrwm --screens 2>>"$log" &
+    desktop=$!
     wait "$desktop"
     status=$?
+    # A signal ends the wait before the desktop is gone.
+    while kill -0 "$desktop" 2>/dev/null; do
+        wait "$desktop"
+        status=$?
+    done
+
+    if [ "$status" -eq 0 ] || [ "$is_stopping" -eq 1 ]; then
+        break
+    fi
+    now=$(date +%s)
+    if [ $((now - window_start)) -gt "$restart_window_seconds" ]; then
+        window_start=$now
+        restarts=0
+    fi
+    restarts=$((restarts + 1))
+    if [ "$restarts" -gt "$max_restarts" ]; then
+        echo "ntrwm stopped with status $status for the $restarts. time within $restart_window_seconds seconds, so the session ends" >>"$log"
+    else
+        echo "ntrwm stopped with status $status and starts again" >>"$log"
+    fi
+    # The report reads the log up to the line above.
+    ntrwm --send-reports "$desktop" "$status" 2>>"$log" &
+    if [ "$restarts" -gt "$max_restarts" ]; then
+        break
+    fi
 done
 
 # Helpers such as the portals quit once their message bus is gone.

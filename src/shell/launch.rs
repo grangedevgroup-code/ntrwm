@@ -41,6 +41,25 @@ const SESSION_VARIABLES: [&str; 7] = [
     "ELECTRON_OZONE_PLATFORM_HINT",
 ];
 
+/// Returns whether a process of this user already runs the program file, such as one left from before a restart.
+fn is_running(program: &Path) -> bool {
+    let Ok(program) = fs::canonicalize(program) else {
+        return false;
+    };
+    let Ok(processes) = fs::read_dir("/proc") else {
+        return false;
+    };
+    processes
+        .flatten()
+        .filter(|process| {
+            process
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.bytes().all(|byte| byte.is_ascii_digit()))
+        })
+        .any(|process| fs::read_link(process.path().join("exe")).is_ok_and(|running| running == program))
+}
+
 impl Rwm {
     /// Returns a command that knows how to reach this desktop.
     fn program(&self, name: impl AsRef<std::ffi::OsStr>) -> Command {
@@ -279,14 +298,15 @@ impl Rwm {
         self.share_session_variables();
         self.apply_theme_to_programs();
         for app in autostart_apps() {
-            let has_program = app.command.first().is_some_and(|name| find_program(name).is_some());
+            let program = app.command.first().and_then(|name| find_program(name));
             let is_replaced = REPLACED_PROGRAMS.contains(&app.id.as_str());
-            if has_program && !is_replaced {
+            if program.as_deref().is_some_and(|program| !is_running(program)) && !is_replaced {
                 self.start_app(&app);
             }
         }
-        if let Some(agent) = PASSWORD_AGENTS.into_iter().find(|agent| Path::new(agent).exists()) {
-            self.start_words(&[agent.to_owned()], None);
+        let agent = PASSWORD_AGENTS.into_iter().map(Path::new).find(|agent| agent.exists());
+        if let Some(agent) = agent.filter(|agent| !is_running(agent)) {
+            self.start_words(&[agent.to_string_lossy().into_owned()], None);
         }
     }
 
