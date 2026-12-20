@@ -25,6 +25,7 @@ use smithay::{
     },
     utils::{Logical, Point, SERIAL_COUNTER},
     wayland::{
+        compositor::RegionAttributes,
         keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat,
         pointer_constraints::{PointerConstraint, with_pointer_constraint},
         seat::WaylandFocus,
@@ -108,6 +109,14 @@ pub struct InputState {
     long_press: Option<RegistrationToken>,
     /// Wheel movement that did not add up to a row yet.
     scroll_rest: f64,
+}
+
+/// How a program limits the pointer over its window.
+enum PointerLimit {
+    Free,
+    Locked,
+    /// The pointer stays in the window, and in the region when there is one.
+    Confined(Option<RegionAttributes>),
 }
 
 /// What to do with a key the desktop uses.
@@ -251,24 +260,27 @@ impl Rwm {
         start: Point<f64, Logical>,
         wanted: Point<f64, Logical>,
     ) -> Option<Point<f64, Logical>> {
-        let is_inside =
-            |position: Point<f64, Logical>| matches!(self.target_at(position), Target::Client { surface: under, .. } if under == *surface);
-        with_pointer_constraint(surface, &self.pointer, |constraint| {
-            let Some(constraint) = constraint.filter(|constraint| constraint.is_active()) else {
-                return Some(wanted);
-            };
-            let is_allowed = |position: Point<f64, Logical>| {
-                let in_region = constraint
-                    .region()
-                    .is_none_or(|region| region.contains((position - origin).to_i32_round()));
-                in_region && is_inside(position)
-            };
-            if matches!(&*constraint, PointerConstraint::Locked(_)) {
-                return None;
+        // The constraint is read first because finding the window under a point locks the same surface.
+        let limit = with_pointer_constraint(surface, &self.pointer, |constraint| {
+            match constraint.filter(|constraint| constraint.is_active()) {
+                None => PointerLimit::Free,
+                Some(constraint) if matches!(&*constraint, PointerConstraint::Locked(_)) => PointerLimit::Locked,
+                Some(constraint) => PointerLimit::Confined(constraint.region().cloned()),
             }
-            let candidates = [wanted, (wanted.x, start.y).into(), (start.x, wanted.y).into()];
-            Some(candidates.into_iter().find(|position| is_allowed(*position)).unwrap_or(start))
-        })
+        });
+        let region = match limit {
+            PointerLimit::Free => return Some(wanted),
+            PointerLimit::Locked => return None,
+            PointerLimit::Confined(region) => region,
+        };
+        let is_allowed = |position: Point<f64, Logical>| {
+            let in_region = region
+                .as_ref()
+                .is_none_or(|region| region.contains((position - origin).to_i32_round()));
+            in_region && matches!(self.target_at(position), Target::Client { surface: under, .. } if under == *surface)
+        };
+        let candidates = [wanted, (wanted.x, start.y).into(), (start.x, wanted.y).into()];
+        Some(candidates.into_iter().find(|position| is_allowed(*position)).unwrap_or(start))
     }
 
     fn activate_pointer_constraint(&self) {

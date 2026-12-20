@@ -71,7 +71,7 @@ fn save(process: u32, status: i32) -> io::Result<()> {
         .find(|frame| frame.contains("ntrwm::"))
         .map_or("an unknown place", String::as_str);
     let title = format!("ntrwm {reason} in {place} [{signature}]");
-    let body = report_body(status, &threads, &run_log);
+    let body = report_body(status, process, &threads, &run_log);
     fs::create_dir_all(reports_folder())?;
     let path = reports_folder().join(format!("{}-{process}-{signature}.md", unix_seconds()));
     fs::write(&path, format!("{title}\n{body}"))?;
@@ -79,13 +79,17 @@ fn save(process: u32, status: i32) -> io::Result<()> {
     Ok(())
 }
 
-fn report_body(status: i32, threads: &[(String, Vec<String>)], run_log: &str) -> String {
+fn report_body(status: i32, process: u32, threads: &[(String, Vec<String>)], run_log: &str) -> String {
     let kernel = fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
     let mut body = format!("ntrwm {VERSION} ended with status {status} on Linux {}.\n\n", kernel.trim());
     match threads.split_first() {
         None => body.push_str("No stack was stored for this crash.\n"),
-        Some(((_, main_frames), others)) => {
-            body.push_str("Main thread:\n```\n");
+        Some(((first, main_frames), others)) => {
+            if *first == format!("thread {process}") {
+                body.push_str("Main thread:\n```\n");
+            } else {
+                body.push_str(&format!("The stack of the main thread was not stored, so this is {first}:\n```\n"));
+            }
             for frame in main_frames.iter().take(MAIN_THREAD_FRAMES) {
                 body.push_str(&format!("{frame}\n"));
             }
@@ -101,9 +105,10 @@ fn report_body(status: i32, threads: &[(String, Vec<String>)], run_log: &str) ->
     body
 }
 
-/// Returns the stack systemd stored for the process, or nothing when it stored none in time.
+/// Returns the stacks systemd stored for the process, waiting until the main thread is among them or time runs out.
 fn wait_for_stack(process: u32) -> String {
     let deadline = Instant::now() + CORE_WAIT;
+    let main_thread = format!("Stack trace of thread {process}:");
     loop {
         let output = Command::new("coredumpctl")
             .args(["info", &process.to_string(), "--no-pager"])
@@ -113,7 +118,7 @@ fn wait_for_stack(process: u32) -> String {
         let text = output
             .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
             .unwrap_or_default();
-        if text.contains("Stack trace of thread") || Instant::now() >= deadline {
+        if text.contains(&main_thread) || Instant::now() >= deadline {
             return text;
         }
         thread::sleep(CORE_POLL_INTERVAL);
@@ -290,6 +295,14 @@ mod tests {
             ]
         );
         assert_eq!(threads[1].1, ["syscall", "?? in ntrwm"]);
+    }
+
+    #[test]
+    fn a_missing_main_thread_is_not_called_the_main_thread() {
+        let body = report_body(6, 9999, &threads(STACK, 9999), "");
+        assert!(body.contains("The stack of the main thread was not stored, so this is thread 1421:"));
+        assert!(!body.contains("Main thread:"));
+        assert!(report_body(6, 1417, &threads(STACK, 1417), "").contains("Main thread:"));
     }
 
     #[test]

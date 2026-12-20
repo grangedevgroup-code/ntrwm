@@ -2,9 +2,8 @@
 
 use std::{
     collections::{HashMap, VecDeque},
-    ffi::CStr,
     fs,
-    net::Ipv4Addr,
+    net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
     path::{Path, PathBuf},
     sync::mpsc::{Receiver, RecvTimeoutError},
     time::{Duration, Instant},
@@ -32,6 +31,12 @@ const DISK_FILE_SYSTEMS: [&str; 9] = ["ext4", "ext3", "btrfs", "xfs", "f2fs", "v
 const PCI_ID_FILES: [&str; 2] = ["/usr/share/hwdata/pci.ids", "/usr/share/misc/pci.ids"];
 /// Field of the process stat line that holds user time, counted after the closing parenthesis.
 const USER_TIME_FIELD: usize = 11;
+/// Field of the process stat line that holds the kernel flags, counted after the closing parenthesis.
+const FLAGS_FIELD: usize = 6;
+/// Kernel flag of threads that belong to the kernel itself, which Task Manager does not list.
+const KERNEL_THREAD_FLAG: u64 = 0x0020_0000;
+/// An address from the documentation range that a UDP connect routes without sending a packet.
+const ROUTE_PROBE: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 9);
 /// File of a hardware sensor that holds its first temperature in thousandths of a degree.
 const TEMPERATURE_FILE: &str = "temp1_input";
 
@@ -73,7 +78,7 @@ pub struct Disk {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NetworkLink {
     pub interface: String,
-    pub address: Option<Ipv4Addr>,
+    pub address: Option<IpAddr>,
     pub received_per_second: u64,
     pub sent_per_second: u64,
 }
@@ -250,7 +255,7 @@ impl Sampler {
             time: now,
         });
         Some(NetworkLink {
-            address: interface_address(&interface),
+            address: default_route_address(),
             interface,
             received_per_second: rates.0,
             sent_per_second: rates.1,
@@ -269,12 +274,12 @@ impl Sampler {
             let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<u32>().ok()) else {
                 continue;
             };
-            let Some((name, ticks)) = parse_process_stat(&read(entry.path().join("stat"))) else {
+            let Some(process) = parse_process_stat(&read(entry.path().join("stat"))).filter(|process| !process.is_kernel_thread) else {
                 continue;
             };
-            seen.insert(pid, ticks);
+            seen.insert(pid, process.ticks);
             if let Some(before) = self.processes.get(&pid) {
-                busy.push((ticks.saturating_sub(*before), ticks, pid, name));
+                busy.push((process.ticks.saturating_sub(*before), process.ticks, pid, process.name));
             }
         }
         self.processes = seen;
@@ -411,14 +416,26 @@ fn parse_load(loadavg: &str) -> ([f32; 3], usize) {
     ([average(0), average(1), average(2)], processes.unwrap_or_default())
 }
 
-/// Returns the name and the processor time of a process from its stat line.
-fn parse_process_stat(stat: &str) -> Option<(String, u64)> {
+/// The parts of a process stat line the monitor uses.
+#[derive(Debug, PartialEq)]
+struct ProcessStat {
+    name: String,
+    /// Processor time in clock ticks, in user and kernel mode together.
+    ticks: u64,
+    is_kernel_thread: bool,
+}
+
+/// Reads a process stat line, whose name may itself hold spaces and parentheses.
+fn parse_process_stat(stat: &str) -> Option<ProcessStat> {
     let (_, rest) = stat.split_once(" (")?;
     let (name, fields) = rest.rsplit_once(") ")?;
-    let mut values = fields.split_whitespace().skip(USER_TIME_FIELD);
-    let user: u64 = values.next()?.parse().ok()?;
-    let system: u64 = values.next()?.parse().ok()?;
-    Some((name.to_owned(), user + system))
+    let values: Vec<&str> = fields.split_whitespace().collect();
+    let number = |index: usize| values.get(index)?.parse::<u64>().ok();
+    Some(ProcessStat {
+        name: name.to_owned(),
+        ticks: number(USER_TIME_FIELD)? + number(USER_TIME_FIELD + 1)?,
+        is_kernel_thread: number(FLAGS_FIELD)? & KERNEL_THREAD_FLAG != 0,
+    })
 }
 
 /// Returns the interface that carries the default route.
@@ -441,28 +458,12 @@ fn interface_bytes(dev: &str, interface: &str) -> Option<(u64, u64)> {
     Some((*fields.first()?, *fields.get(SENT_FIELD)?))
 }
 
-/// Returns the first IPv4 address of an interface.
-fn interface_address(interface: &str) -> Option<Ipv4Addr> {
-    let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
-    // The list belongs to libc and is freed below once it has been read.
-    if unsafe { libc::getifaddrs(&mut list) } != 0 {
-        return None;
-    }
-    let mut found = None;
-    let mut entry = list;
-    while !entry.is_null() && found.is_none() {
-        // The entry and its fields stay valid until the list is freed.
-        let current = unsafe { &*entry };
-        let name = unsafe { CStr::from_ptr(current.ifa_name) };
-        let is_ipv4 = !current.ifa_addr.is_null() && unsafe { (*current.ifa_addr).sa_family } == libc::AF_INET as libc::sa_family_t;
-        if is_ipv4 && name.to_bytes() == interface.as_bytes() {
-            let address = unsafe { &*current.ifa_addr.cast::<libc::sockaddr_in>() };
-            found = Some(Ipv4Addr::from(u32::from_be(address.sin_addr.s_addr)));
-        }
-        entry = current.ifa_next;
-    }
-    unsafe { libc::freeifaddrs(list) };
-    found
+/// Returns the address the default route sends from, which a UDP connect finds without sending anything.
+fn default_route_address() -> Option<IpAddr> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect(ROUTE_PROBE).ok()?;
+    let address = socket.local_addr().ok()?.ip();
+    (!address.is_unspecified()).then_some(address)
 }
 
 fn average_cpu_mhz() -> Option<u64> {
@@ -613,7 +614,18 @@ mod tests {
     #[test]
     fn process_names_may_hold_spaces_and_parentheses() {
         let stat = "42 (Web Content (x)) S 1 42 42 0 -1 4194560 100 0 0 0 30 12 0 0 20 0 1 0 100 0 0";
-        assert_eq!(parse_process_stat(stat), Some(("Web Content (x)".to_owned(), 42)));
+        let expected = ProcessStat {
+            name: "Web Content (x)".to_owned(),
+            ticks: 42,
+            is_kernel_thread: false,
+        };
+        assert_eq!(parse_process_stat(stat), Some(expected));
+    }
+
+    #[test]
+    fn kernel_threads_are_marked() {
+        let stat = "7 (kworker/u16:19-btrfs-endio) I 2 0 0 0 -1 69238880 0 0 0 0 5 9 0 0 20 0 1 0 30 0 0";
+        assert!(parse_process_stat(stat).is_some_and(|process| process.is_kernel_thread && process.ticks == 14));
     }
 
     #[test]
