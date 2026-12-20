@@ -249,7 +249,7 @@ fn start_width(canvas: &Canvas) -> i32 {
 fn show_desktop_px(look: Look) -> i32 {
     match look {
         Look::Seven => 15,
-        Look::Ten => 6,
+        Look::Ten | Look::Cinnamon => 6,
         Look::Classic | Look::Eight | Look::Eleven => 12,
     }
 }
@@ -258,7 +258,7 @@ fn tray_step_px(look: Look) -> i32 {
     match look {
         Look::Classic | Look::Seven => 22,
         Look::Eight | Look::Ten => 26,
-        Look::Eleven => 28,
+        Look::Eleven | Look::Cinnamon => 28,
     }
 }
 
@@ -454,7 +454,7 @@ fn draw(canvas: &mut Canvas, painter: &Painter, bar: Rect, model: &TaskbarModel,
             canvas.tint(line, 0, BLACK, 190);
             canvas.tint(inner_line(line, painter.taskbar_side), 0, WHITE, 110);
         }
-        Look::Eleven => canvas.tint(line, 0, palette.outline, 150),
+        Look::Eleven | Look::Cinnamon => canvas.tint(line, 0, palette.outline, 150),
         Look::Eight | Look::Ten => {}
     }
     for (rect, part) in parts {
@@ -590,6 +590,17 @@ fn draw_start_mark(canvas: &mut Canvas, painter: &Painter, rect: Rect, is_open: 
         canvas.bitmap(&mark, centered(rect, ELEVEN_MARK_PX));
         return;
     }
+    if canvas.theme.look == Look::Cinnamon {
+        const MENU_MARK_PX: i32 = 20;
+        let color = if is_lit || is_open {
+            canvas.palette.selection
+        } else {
+            canvas.palette.taskbar_text
+        };
+        let mark = painter.icons.built_in("menu-grid", scaled(MENU_MARK_PX, canvas.scale), color);
+        canvas.bitmap(&mark, centered(rect, MENU_MARK_PX));
+        return;
+    }
     let color = if is_lit || is_open {
         lit_mark_color(canvas.theme)
     } else {
@@ -704,15 +715,17 @@ fn draw_framed_task(canvas: &mut Canvas, rect: Rect, task: &TaskButton, is_lit: 
 /// Draws the line under the icon of an open window.
 fn draw_task_line(canvas: &mut Canvas, rect: Rect, is_active: bool) {
     let palette = canvas.palette;
-    let is_eleven = canvas.theme.look == Look::Eleven;
-    let (width, height, margin) = match (is_eleven, is_active) {
-        (true, true) => (16, 3, 4),
-        (true, false) => (6, 3, 4),
-        (false, true) => (rect.size.w, 2, 0),
-        (false, false) => (rect.size.w - 10, 2, 0),
+    let look = canvas.theme.look;
+    let has_short_line = matches!(look, Look::Eleven | Look::Cinnamon);
+    let (width, height, margin) = match (look, is_active) {
+        (Look::Eleven, true) => (16, 3, 4),
+        (Look::Cinnamon, true) => (rect.size.w - 12, 3, 2),
+        (Look::Eleven | Look::Cinnamon, false) => (6, 3, 4),
+        (_, true) => (rect.size.w, 2, 0),
+        (_, false) => (rect.size.w - 10, 2, 0),
     };
     let corner = (rect.loc.x + (rect.size.w - width) / 2, rect.loc.y + rect.size.h - height - margin);
-    let color = match (is_eleven, is_active) {
+    let color = match (has_short_line, is_active) {
         (true, false) => palette.disabled_text,
         (true, true) => palette.selection,
         _ => lit_mark_color(canvas.theme),

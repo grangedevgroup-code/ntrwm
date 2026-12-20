@@ -17,6 +17,8 @@ use super::{
 /// Color of the close button under the pointer in the flat looks.
 const CLOSE_COLOR: Color = Color(0xE81123);
 const CLOSE_TEXT: Color = Color(0xFFFFFF);
+/// Space between the round title buttons of the Cinnamon look.
+const CINNAMON_BUTTON_GAP_PX: i32 = 6;
 /// Height of the letters in the large centered titles.
 const EIGHT_TITLE_PX: f32 = 15.0;
 /// Invisible space around a window that still resizes it.
@@ -338,11 +340,11 @@ pub fn title_layout(outer: Rect, is_maximized: bool, theme: Theme) -> TitleLayou
         (outer.size.w - 2 * border, sizes.title_bar_px).into(),
     );
     let (width, height) = sizes.title_button_px;
-    // Classic buttons float in the bar, and newer ones hang from the top edge of the window.
-    let (margin, gap) = if theme.look == Look::Classic {
-        ((sizes.title_bar_px - height) / 2, 2)
-    } else {
-        (0, 0)
+    // Classic and Cinnamon buttons float in the bar, and the others hang from the top edge of the window.
+    let (margin, gap) = match theme.look {
+        Look::Classic => ((sizes.title_bar_px - height) / 2, 2),
+        Look::Cinnamon => ((sizes.title_bar_px - height) / 2, CINNAMON_BUTTON_GAP_PX),
+        _ => (0, 0),
     };
     let top = match theme.look {
         Look::Seven | Look::Eight if !is_maximized => outer.loc.y + 1,
@@ -521,6 +523,15 @@ pub fn draw_title_button(canvas: &mut Canvas, button: Rect, part: FramePart, sta
             canvas.fill(button, if state.is_pressed { Color(0x3D6099) } else { Color(0x3665B3) });
             CLOSE_TEXT
         }
+        Look::Cinnamon if is_lit => {
+            let (fill, mark) = if is_close {
+                (CLOSE_COLOR, CLOSE_TEXT)
+            } else {
+                (palette.hover, palette.hover_text)
+            };
+            canvas.round_fill(button, button.size.h / 2, fill);
+            mark
+        }
         _ if is_lit && is_close => {
             canvas.fill(button, CLOSE_COLOR);
             CLOSE_TEXT
@@ -589,6 +600,7 @@ fn draw_minimize_mark(canvas: &mut Canvas, button: Rect, shift: i32, color: Colo
             color,
         ),
         Look::Ten | Look::Eleven => canvas.fill(mark_area(button, (10, 1), 0), color),
+        Look::Cinnamon => canvas.fill(mark_area(button, (8, 2), 0), color),
     }
 }
 
@@ -643,6 +655,10 @@ fn draw_small_window(canvas: &mut Canvas, area: Rect, color: Color) {
             canvas.fill(Rect::new(area.loc, (area.size.w, 2).into()), color);
         }
         Look::Ten => canvas.outline(area, 0, color),
+        Look::Cinnamon => {
+            canvas.outline(area, 1, color);
+            canvas.outline(inset(area, 1), 0, color);
+        }
     }
 }
 
@@ -662,6 +678,7 @@ pub fn draw_cross(canvas: &mut Canvas, button: Rect, shift: i32, color: Color) {
     let strokes: &[(f64, Color)] = match canvas.theme.look {
         Look::Seven => &[(4.0, Color(0x5A2A24)), (2.2, CLOSE_TEXT)],
         Look::Eight => &[(1.8, color)],
+        Look::Cinnamon => &[(1.6, color)],
         _ => &[(1.0, color)],
     };
     for (thickness, color) in strokes {

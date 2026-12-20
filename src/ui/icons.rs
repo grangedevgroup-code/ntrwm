@@ -118,6 +118,7 @@ const BUILT_IN: &[(&str, &[u8])] = built_in_icons![
     "night-light",
     "start-bright",
     "start-orb",
+    "menu-grid",
 ];
 
 /// Names of built-in pictures, the theme icons that replace them, and the picture used without a theme.
@@ -189,6 +190,7 @@ const THEMED: &[(&str, &str, &str)] = &[
 /// Pictures of this project that have one color.
 const SYMBOLS: &[&str] = &[
     "awake",
+    "menu-grid",
     "bell",
     "bell-off",
     "bluetooth",

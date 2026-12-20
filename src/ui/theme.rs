@@ -32,10 +32,11 @@ pub enum Look {
     #[default]
     Ten,
     Eleven,
+    Cinnamon,
 }
 
 impl Look {
-    pub const ALL: [Look; 5] = [Look::Classic, Look::Seven, Look::Eight, Look::Ten, Look::Eleven];
+    pub const ALL: [Look; 6] = [Look::Classic, Look::Seven, Look::Eight, Look::Ten, Look::Eleven, Look::Cinnamon];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -44,6 +45,7 @@ impl Look {
             Look::Eight => "8",
             Look::Ten => "10",
             Look::Eleven => "11",
+            Look::Cinnamon => "cinnamon",
         }
     }
 
@@ -55,6 +57,7 @@ impl Look {
             Look::Eight => "Windows 8 style",
             Look::Ten => "Windows 10 style",
             Look::Eleven => "Windows 11 style",
+            Look::Cinnamon => "Cinnamon style",
         }
     }
 
@@ -69,6 +72,7 @@ impl Look {
             Look::Eight => &EIGHT_METRICS,
             Look::Ten => &TEN_METRICS,
             Look::Eleven => &ELEVEN_METRICS,
+            Look::Cinnamon => &CINNAMON_METRICS,
         }
     }
 }
@@ -127,6 +131,8 @@ impl Theme {
             (Look::Ten, ThemeKind::Dark) => &TEN_DARK,
             (Look::Eleven, ThemeKind::Light) => &ELEVEN_LIGHT,
             (Look::Eleven, ThemeKind::Dark) => &ELEVEN_DARK,
+            (Look::Cinnamon, ThemeKind::Light) => &CINNAMON_LIGHT,
+            (Look::Cinnamon, ThemeKind::Dark) => &CINNAMON_DARK,
         }
     }
 }
@@ -261,6 +267,23 @@ static ELEVEN_METRICS: Metrics = Metrics {
     window_shadow: shadow(28, 8, 0.4),
     menu_shadow: shadow(16, 5, 0.35),
     has_centered_taskbar: true,
+    ..CLASSIC_METRICS
+};
+static CINNAMON_METRICS: Metrics = Metrics {
+    title_bar_px: 36,
+    border_px: 1,
+    title_button_px: (24, 24),
+    close_button_px: 24,
+    taskbar_px: 40,
+    task_px: 44,
+    window_corner_px: 6,
+    menu_corner_px: 6,
+    control_corner_px: 4,
+    menu_row_px: 28,
+    font_px: 13.0,
+    window_shadow: shadow(20, 5, 0.4),
+    menu_shadow: shadow(10, 3, 0.35),
+    has_centered_title: true,
     ..CLASSIC_METRICS
 };
 
@@ -555,6 +578,58 @@ static ELEVEN_DARK: Palette = Palette {
     flyout: Color(0x242424),
     flyout_outline: Color(0x464646),
     tile: Color(0x343434),
+    ..FLAT_DARK
+};
+
+/// The green that marks the selection in the Cinnamon look.
+const CINNAMON_ACCENT: Color = Color(0x35A854);
+
+static CINNAMON_LIGHT: Palette = Palette {
+    face: Color(0xF0F0F0),
+    face_text: Color(0x303030),
+    active_title: Color(0xE8E8E8),
+    active_title_text: Color(0x303030),
+    inactive_title: Color(0xF0F0F0),
+    selection: CINNAMON_ACCENT,
+    selection_text: WHITE,
+    hover: Color(0xDCDCDC),
+    hover_text: Color(0x303030),
+    button: Color(0xFAFAFA),
+    outline: Color(0xC4C4C4),
+    taskbar: Color(0xEDEDED),
+    taskbar_text: Color(0x303030),
+    menu: Color(0xFAFAFA),
+    menu_hover: Color(0xE6E6E6),
+    menu_outline: Color(0xCFCFCF),
+    flyout: Color(0xF7F7F7),
+    flyout_outline: Color(0xCFCFCF),
+    tile: Color(0xEBEBEB),
+    ..FLAT_LIGHT
+};
+static CINNAMON_DARK: Palette = Palette {
+    face: Color(0x353535),
+    face_text: Color(0xE8E8E8),
+    active_title: Color(0x2F2F2F),
+    active_title_text: Color(0xDADADA),
+    inactive_title: Color(0x353535),
+    inactive_title_text: Color(0x8C8C8C),
+    field: Color(0x2B2B2B),
+    field_text: Color(0xE8E8E8),
+    selection: CINNAMON_ACCENT,
+    selection_text: WHITE,
+    hover: Color(0x474747),
+    hover_text: WHITE,
+    button: Color(0x444444),
+    outline: Color(0x505050),
+    taskbar: Color(0x2B2B2B),
+    taskbar_text: Color(0xE8E8E8),
+    tooltip: Color(0x2B2B2B),
+    menu: Color(0x383838),
+    menu_hover: Color(0x474747),
+    menu_outline: Color(0x262626),
+    flyout: Color(0x353535),
+    flyout_outline: Color(0x262626),
+    tile: Color(0x404040),
     ..FLAT_DARK
 };
 

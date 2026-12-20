@@ -34,6 +34,8 @@ pub struct StartApp {
     pub id: String,
     pub name: String,
     pub icon: String,
+    /// Name of the category the program belongs to.
+    pub category: &'static str,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -59,11 +61,18 @@ pub enum StartPart {
     User,
     Power,
     AllApps,
+    /// A category in the menu that sorts programs by kind, where zero stands for all of them.
+    Category(usize),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct StartModel {
     entries: Vec<Entry>,
+    /// Every program the list can show.
+    apps: Vec<StartApp>,
+    categories: Vec<&'static str>,
+    /// The chosen category, where zero means all programs.
+    category: usize,
     pins: Vec<StartApp>,
     links: Vec<StartLink>,
     recent: Vec<StartLink>,
@@ -96,6 +105,8 @@ struct Layout {
     recent_heading: Rect,
     /// Picture of the user above the links.
     picture: Rect,
+    /// Column of favorite programs.
+    rail: Rect,
 }
 
 /// Where a part is relative to another one.
@@ -112,6 +123,9 @@ impl StartMenu {
         Self {
             model: StartModel {
                 entries: Vec::new(),
+                apps: Vec::new(),
+                categories: Vec::new(),
+                category: 0,
                 pins: Vec::new(),
                 links,
                 recent: Vec::new(),
@@ -133,22 +147,59 @@ impl StartMenu {
     /// Replaces the programs after the search or the pins changed.
     pub fn set_apps(&mut self, apps: Vec<StartApp>, pins: Vec<StartApp>) {
         let is_searching = !self.model.search.is_empty();
-        let has_headers = matches!(self.look, Look::Ten | Look::Eleven) && !is_searching;
+        if !is_searching {
+            let mut categories: Vec<&'static str> = apps.iter().map(|app| app.category).filter(|name| !name.is_empty()).collect();
+            categories.sort_unstable();
+            categories.dedup();
+            self.model.category = self.model.category.min(categories.len());
+            self.model.categories = categories;
+        }
+        self.model.apps = apps;
+        self.model.pins = pins;
+        self.model.first = 0;
+        self.fill_entries();
+        self.arrange();
+        self.model.hovered = is_searching.then(|| self.first_app()).flatten();
+    }
+
+    /// Turns the programs of the chosen category into list entries, with letter headers in some looks.
+    fn fill_entries(&mut self) {
+        let has_headers = matches!(self.look, Look::Ten | Look::Eleven) && self.model.search.is_empty();
+        let chosen = self.chosen_category();
         let mut entries = Vec::new();
         let mut last = None;
-        for app in apps {
+        let shown = self
+            .model
+            .apps
+            .iter()
+            .filter(|app| chosen.is_none_or(|category| app.category == category));
+        for app in shown {
             let first = app.name.chars().next().unwrap_or('#').to_ascii_uppercase();
             let letter = if first.is_alphabetic() { first } else { '#' };
             if has_headers && last.replace(letter) != Some(letter) {
                 entries.push(Entry::Header(letter));
             }
-            entries.push(Entry::App(app));
+            entries.push(Entry::App(app.clone()));
         }
         self.model.entries = entries;
-        self.model.pins = pins;
+    }
+
+    /// Returns the category whose programs the list shows, or None when it shows all of them.
+    fn chosen_category(&self) -> Option<&'static str> {
+        let is_filtered = self.look == Look::Cinnamon && self.model.search.is_empty();
+        let index = self.model.category.checked_sub(1)?;
+        is_filtered.then(|| self.model.categories.get(index).copied()).flatten()
+    }
+
+    /// Shows the programs of a category, where zero means all programs.
+    pub fn choose_category(&mut self, index: usize) {
+        if index == self.model.category || index > self.model.categories.len() {
+            return;
+        }
+        self.model.category = index;
         self.model.first = 0;
+        self.fill_entries();
         self.arrange();
-        self.model.hovered = is_searching.then(|| self.first_app()).flatten();
     }
 
     pub fn set_recent(&mut self, recent: Vec<StartLink>) {
@@ -205,6 +256,9 @@ impl StartMenu {
     }
 
     pub fn hover(&mut self, part: Option<StartPart>) {
+        if let Some(StartPart::Category(index)) = part {
+            self.choose_category(index);
+        }
         self.model.hovered = part;
     }
 
@@ -286,6 +340,7 @@ impl StartMenu {
             Look::Eight => self.eight_layout(),
             Look::Classic | Look::Ten => self.ten_layout(),
             Look::Eleven => self.eleven_layout(),
+            Look::Cinnamon => self.cinnamon_layout(),
         };
     }
 
@@ -522,6 +577,53 @@ impl StartMenu {
         layout
     }
 
+    /// Places the name of the user and the search at the top, then favorites, categories and programs side by side.
+    fn cinnamon_layout(&self) -> Layout {
+        const WIDTH_PX: i32 = 620;
+        const HEIGHT_PX: i32 = 540;
+        const TOP_PX: i32 = 56;
+        const USER_PX: i32 = 220;
+        const SEARCH_PX: i32 = 240;
+        const CATEGORIES_PX: i32 = 170;
+        const CATEGORY_ROW_PX: i32 = 32;
+        const FAVORITE_PX: i32 = 40;
+        let rect = self.corner_rect(WIDTH_PX, HEIGHT_PX);
+        let mut layout = Layout { rect, ..Layout::default() };
+        let (left, right) = (rect.loc.x + PADDING_PX, rect.loc.x + rect.size.w - PADDING_PX);
+        let top = rect.loc.y + PADDING_PX;
+        layout
+            .parts
+            .push((Rect::new((left, top).into(), (USER_PX, FIELD_PX).into()), StartPart::User));
+        layout.field = Rect::new((right - SEARCH_PX, top).into(), (SEARCH_PX, FIELD_PX).into());
+        let body_top = rect.loc.y + TOP_PX;
+        let body_px = rect.loc.y + rect.size.h - PADDING_PX - body_top;
+        layout.rail = Rect::new((rect.loc.x + 6, body_top).into(), (RAIL_PX, body_px).into());
+        let favorite_x = layout.rail.loc.x + (RAIL_PX - FAVORITE_PX) / 2;
+        let power_y = body_top + body_px - FAVORITE_PX - 4;
+        let favorite = |y: i32| Rect::new((favorite_x, y).into(), (FAVORITE_PX, FAVORITE_PX).into());
+        for index in 0..self.model.pins.len() {
+            let y = body_top + 4 + index as i32 * (FAVORITE_PX + TILE_GAP_PX);
+            if y + FAVORITE_PX > power_y - TILE_GAP_PX {
+                break;
+            }
+            layout.parts.push((favorite(y), StartPart::Pin(index)));
+        }
+        layout.parts.push((favorite(power_y), StartPart::Power));
+        let categories_x = layout.rail.loc.x + RAIL_PX + PADDING_PX;
+        for index in 0..=self.model.categories.len() {
+            let y = body_top + index as i32 * CATEGORY_ROW_PX;
+            if y + CATEGORY_ROW_PX > body_top + body_px {
+                break;
+            }
+            let row = Rect::new((categories_x, y).into(), (CATEGORIES_PX, CATEGORY_ROW_PX).into());
+            layout.parts.push((row, StartPart::Category(index)));
+        }
+        let list_x = categories_x + CATEGORIES_PX + PADDING_PX / 2;
+        let list = Rect::new((list_x, body_top).into(), (right - list_x, body_px).into());
+        self.place_list(&mut layout, list, ROW_PX);
+        layout
+    }
+
     pub fn repaint(&mut self, painter: &Painter) -> bool {
         let (layout, look, scale) = (&self.layout, self.look, self.scale);
         self.panel.show(painter, layout.rect, scale, self.model.clone(), |canvas, model| {
@@ -570,8 +672,26 @@ fn draw_background(canvas: &mut Canvas, look: Look, layout: &Layout) {
             canvas.round_fill(left, 3, palette.face);
             canvas.outline(left, 3, palette.outline);
         }
+        Look::Cinnamon => {
+            canvas.flyout_panel(layout.rect);
+            canvas.round_fill(layout.rail, canvas.metrics.control_corner_px, palette.tile);
+        }
         _ => canvas.flyout_panel(layout.rect),
     }
+}
+
+/// Draws a category of the Cinnamon menu, marked while its programs are shown.
+fn draw_category(canvas: &mut Canvas, model: &StartModel, rect: Rect, index: usize) {
+    let palette = canvas.palette;
+    let is_chosen = index == model.category && model.search.is_empty();
+    let mut text = palette.face_text;
+    if is_chosen {
+        canvas.round_fill(rect, canvas.metrics.control_corner_px, palette.hover);
+        text = palette.hover_text;
+    }
+    let name = index.checked_sub(1).and_then(|category| model.categories.get(category)).copied();
+    let area = Rect::new(rect.loc + Point::from((12, 0)), (rect.size.w - 16, rect.size.h).into());
+    canvas.text(name.unwrap_or("All Applications"), area, TextStyle::new(text));
 }
 
 /// Draws a framed picture of a person on a colored background.
@@ -630,6 +750,10 @@ fn draw_heading(canvas: &mut Canvas, look: Look, layout: &Layout, model: &StartM
 }
 
 fn draw_part(canvas: &mut Canvas, painter: &Painter, look: Look, model: &StartModel, rect: Rect, part: StartPart) {
+    if let StartPart::Category(index) = part {
+        draw_category(canvas, model, rect, index);
+        return;
+    }
     let palette = canvas.palette;
     let is_hovered = model.hovered == Some(part);
     let is_on_glass = look == Look::Seven && matches!(part, StartPart::User | StartPart::Link(_) | StartPart::Power);
@@ -668,6 +792,7 @@ fn draw_part(canvas: &mut Canvas, painter: &Painter, look: Look, model: &StartMo
             draw_all_apps(canvas, look, rect, model.shows_all, is_hovered, text);
             return;
         }
+        StartPart::Category(_) => return,
     };
     let icon_px = if rect.size.h >= 36 && matches!(picture, Picture::App(_)) {
         metrics::MEDIUM_ICON_PX
@@ -793,13 +918,15 @@ fn draw_scroll_bar(canvas: &mut Canvas, layout: &Layout, model: &StartModel) {
 mod tests {
     use super::*;
 
-    const LOOKS: [Look; 4] = [Look::Seven, Look::Eight, Look::Ten, Look::Eleven];
+    const LOOKS: [Look; 5] = [Look::Seven, Look::Eight, Look::Ten, Look::Eleven, Look::Cinnamon];
+    const CATEGORIES: [&str; 3] = ["Games", "Graphics", "Office"];
 
     fn menu(look: Look, count: usize) -> StartMenu {
         let app = |index: usize| StartApp {
             id: format!("app{index}"),
             name: format!("{} App {index}", (b'A' + (index % 26) as u8) as char),
             icon: String::new(),
+            category: CATEGORIES[index % CATEGORIES.len()],
         };
         let mut menu = StartMenu::new(
             look,
@@ -848,6 +975,7 @@ mod tests {
                     id: index.to_string(),
                     name: index.to_string(),
                     icon: String::new(),
+                    category: "",
                 })
                 .collect(),
             Vec::new(),
@@ -857,5 +985,20 @@ mod tests {
             menu.step(Step::Down);
         }
         assert_eq!(menu.hovered(), Some(StartPart::App(40)));
+    }
+
+    #[test]
+    fn hovering_a_category_shows_only_its_programs() {
+        let mut menu = menu(Look::Cinnamon, 30);
+        let shown = |menu: &StartMenu| menu.model.entries.iter().filter(|entry| matches!(entry, Entry::App(_))).count();
+        assert_eq!(shown(&menu), 30);
+        let games = CATEGORIES.iter().position(|name| *name == "Games").unwrap() + 1;
+        menu.hover(Some(StartPart::Category(games)));
+        assert_eq!(shown(&menu), 10);
+        let is_game = |entry: &Entry| matches!(entry, Entry::App(app) if app.category == "Games");
+        assert!(menu.model.entries.iter().all(is_game));
+        menu.change_search(|search| search.push('A'));
+        menu.set_apps(menu.model.apps.clone(), Vec::new());
+        assert_eq!(shown(&menu), 30, "a search looks through every category");
     }
 }

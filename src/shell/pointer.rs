@@ -673,7 +673,7 @@ impl Rwm {
     }
 
     pub fn clock_page(&self) -> Page {
-        if self.theme().look == Look::Ten {
+        if matches!(self.theme().look, Look::Ten | Look::Cinnamon) {
             Page::Calendar
         } else {
             Page::Notifications

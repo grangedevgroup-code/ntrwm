@@ -546,9 +546,17 @@ fn draw_item(canvas: &mut Canvas, painter: &Painter, item: &MenuItem, row: Rect,
             }
             Look::Ten => canvas.fill(row, palette.menu_hover),
             Look::Classic => canvas.fill(row, palette.hover),
+            Look::Cinnamon => {
+                let area = Rect::new(row.loc + Point::from((2, 1)), (row.size.w - 4, row.size.h - 2).into());
+                canvas.round_fill(area, canvas.metrics.control_corner_px, palette.selection);
+            }
         }
     }
-    let text_color = if is_selected { palette.hover_text } else { palette.face_text };
+    let text_color = match (is_selected, canvas.theme.look) {
+        (true, Look::Cinnamon) => palette.selection_text,
+        (true, _) => palette.hover_text,
+        (false, _) => palette.face_text,
+    };
     let (icon_px, icon_column) = match style {
         MenuStyle::Start => (metrics::LARGE_ICON_PX, TALL_ICON_COLUMN_PX),
         MenuStyle::Compact => (metrics::SMALL_ICON_PX, ICON_COLUMN_PX),
@@ -574,7 +582,7 @@ fn draw_item(canvas: &mut Canvas, painter: &Painter, item: &MenuItem, row: Rect,
     }
     if matches!(item.entry, MenuEntry::Submenu(_)) {
         let center = (row.loc.x + row.size.w - 12, icon_center.y).into();
-        if matches!(canvas.theme.look, Look::Ten | Look::Eleven) {
+        if matches!(canvas.theme.look, Look::Ten | Look::Eleven | Look::Cinnamon) {
             canvas.chevron(center, false, text_color);
         } else {
             canvas.arrow_right(center, text_color);

@@ -40,6 +40,7 @@ fn start_app(app: &App) -> StartApp {
         id: app.id.clone(),
         name: app.name.clone(),
         icon: app.icon.clone(),
+        category: app.category.label(),
     }
 }
 
@@ -247,6 +248,11 @@ impl Rwm {
             }
             StartPart::AllApps => {
                 start.toggle_all();
+                self.shell.needs_update = true;
+                return;
+            }
+            StartPart::Category(index) => {
+                start.choose_category(index);
                 self.shell.needs_update = true;
                 return;
             }

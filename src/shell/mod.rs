@@ -312,7 +312,7 @@ impl Rwm {
 
     /// Returns whether the bell has its own button next to the clock.
     fn has_bell_button(&self) -> bool {
-        matches!(self.theme().look, Look::Ten | Look::Eleven)
+        matches!(self.theme().look, Look::Ten | Look::Eleven | Look::Cinnamon)
     }
 
     /// Returns the names of the built-in tray icons.
