@@ -22,6 +22,10 @@ const MINUTES_PER_HOUR: i32 = 60;
 const NOON_HOUR: i32 = 12;
 /// The year that the year field of a calendar time counts from.
 const TM_YEAR_START: i32 = 1900;
+/// The C time struct counts months from zero, people count them from one.
+const TM_MONTH_START: i32 = 1;
+/// The day number of the first day of a month.
+const FIRST_DAY_OF_MONTH: i32 = 1;
 
 fn local_time(unix_seconds: i64) -> libc::tm {
     let mut time = MaybeUninit::zeroed();
@@ -121,7 +125,7 @@ pub fn short_date_label() -> String {
 }
 
 fn format_short_date(time: &libc::tm) -> String {
-    format!("{}/{}/{}", time.tm_mon + 1, time.tm_mday, time.tm_year + TM_YEAR_START)
+    format!("{}/{}/{}", time.tm_mon + TM_MONTH_START, time.tm_mday, time.tm_year + TM_YEAR_START)
 }
 
 /// Returns the date and time of a file.
@@ -150,7 +154,7 @@ impl Day {
     fn of(time: &libc::tm) -> Self {
         Self {
             year: time.tm_year + TM_YEAR_START,
-            month: time.tm_mon + 1,
+            month: time.tm_mon + TM_MONTH_START,
             day: time.tm_mday,
         }
     }
@@ -204,7 +208,8 @@ impl Month {
             _ => 31,
         };
         let mut first = local_time(0);
-        (first.tm_year, first.tm_mon, first.tm_mday, first.tm_hour) = (year - TM_YEAR_START, month - 1, 1, NOON_HOUR);
+        (first.tm_year, first.tm_mon, first.tm_mday, first.tm_hour) =
+            (year - TM_YEAR_START, month - TM_MONTH_START, FIRST_DAY_OF_MONTH, NOON_HOUR);
         // mktime only reads the structure and fills in its weekday.
         unsafe { libc::mktime(&mut first) };
         Self {
@@ -237,14 +242,17 @@ impl CalendarView {
     /// Goes forward by some months, or back when the number is negative.
     pub fn turn(&mut self, months: i32) {
         const MONTHS_PER_YEAR: i32 = MONTHS.len() as i32;
-        let total = self.year * MONTHS_PER_YEAR + self.month - 1 + months;
-        (self.year, self.month) = (total.div_euclid(MONTHS_PER_YEAR), total.rem_euclid(MONTHS_PER_YEAR) + 1);
+        let total = self.year * MONTHS_PER_YEAR + self.month - TM_MONTH_START + months;
+        (self.year, self.month) = (
+            total.div_euclid(MONTHS_PER_YEAR),
+            total.rem_euclid(MONTHS_PER_YEAR) + TM_MONTH_START,
+        );
     }
 }
 
 pub fn file_name_time(unix_seconds: u64) -> String {
     let time = local_time(unix_seconds as i64);
-    let (year, month) = (time.tm_year + TM_YEAR_START, time.tm_mon + 1);
+    let (year, month) = (time.tm_year + TM_YEAR_START, time.tm_mon + TM_MONTH_START);
     format!(
         "{year}-{month:02}-{:02} {:02}-{:02}-{:02}",
         time.tm_mday, time.tm_hour, time.tm_min, time.tm_sec

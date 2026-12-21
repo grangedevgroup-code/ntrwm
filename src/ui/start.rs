@@ -18,6 +18,10 @@ const RAIL_PX: i32 = 48;
 const FIELD_PX: i32 = 32;
 /// Space between the search field and what is under it.
 const FIELD_GAP_PX: i32 = 8;
+/// Space between the search field and the sides of the program list.
+const FIELD_INSET_PX: i32 = 4;
+/// Space under the tiles of the Windows 10 Start menu.
+const TILES_BOTTOM_PX: i32 = 8;
 const TILE_GAP_PX: i32 = 4;
 const PADDING_PX: i32 = 12;
 /// Height of the letters in the heading of the full-screen menu.
@@ -506,7 +510,10 @@ impl StartMenu {
         // The search field shows only while the user types.
         let field_px = if self.model.search.is_empty() { 0 } else { FIELD_PX + FIELD_GAP_PX };
         if field_px > 0 {
-            layout.field = Rect::new((list_x + 4, top).into(), (LIST_PX - 8, FIELD_PX).into());
+            layout.field = Rect::new(
+                (list_x + FIELD_INSET_PX, top).into(),
+                (LIST_PX - 2 * FIELD_INSET_PX, FIELD_PX).into(),
+            );
         }
         let list_top = top + field_px;
         let list = Rect::new((list_x, list_top).into(), (LIST_PX, rect.loc.y + rect.size.h - list_top - 8).into());
@@ -516,7 +523,7 @@ impl StartMenu {
         let tiles_top = top + FIELD_PX + FIELD_GAP_PX;
         let tiles = Rect::new(
             (tiles_x, tiles_top).into(),
-            (tiles_px, rect.loc.y + rect.size.h - tiles_top - 8).into(),
+            (tiles_px, rect.loc.y + rect.size.h - tiles_top - TILES_BOTTOM_PX).into(),
         );
         self.place_pins(&mut layout, tiles, 3, (TILE_PX, TILE_PX));
         layout

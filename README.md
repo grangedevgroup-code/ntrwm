@@ -41,7 +41,7 @@ ntrwm --nested
 - Taskbar on any side of the screen, with pinned programs
 - Tray panel with Wi-Fi, Bluetooth, sound devices, volume, microphone, brightness, power mode, clipboard history, notifications and a calendar
 - A switch that blocks sleep and screen locking
-- A system monitor in the top right corner with the distribution, kernel, processor, memory, graphics, disks, network, battery and the busiest programs. Turn it on from the desktop or taskbar menu, or with Ctrl+Shift+Esc
+- A system monitor in the top right corner with the distribution, kernel, processor, memory, graphics, disks, network, battery and the busiest programs. It is on by default; hide or show it from the desktop or taskbar menu, or with Ctrl+Shift+Esc
 - Night light with a strength and a schedule
 - A calendar with events and reminders, saved in `~/.local/share/ntrwm/calendar.ics`
 - Desktop files with open with, cut, copy, paste, rename, delete and properties, and selecting several with Ctrl, Shift or a box

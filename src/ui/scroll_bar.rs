@@ -21,6 +21,8 @@ const BUTTON_SHARE: i32 = 3;
 const ELEVEN_CORNER_PX: i32 = 4;
 const GRIP_LINES: i32 = 3;
 const GRIP_LINE_WIDTH_PX: i32 = 7;
+/// Distance from one grip line to the next, a line and a gap.
+const GRIP_SPACING_PX: i32 = 2;
 /// Room a thumb needs above and below its grip.
 const GRIP_ROOM_PX: i32 = 20;
 const THUMB_OPACITY: u8 = 110;
@@ -207,7 +209,7 @@ fn draw_grip(canvas: &mut Canvas, thumb: Rect, color: Color) {
     }
     let middle = center(thumb);
     for index in 0..GRIP_LINES {
-        let y = middle.y - GRIP_LINES + 2 * index;
+        let y = middle.y - GRIP_LINES * GRIP_SPACING_PX / 2 + GRIP_SPACING_PX * index;
         let start = (middle.x - GRIP_LINE_WIDTH_PX / 2, y);
         canvas.fill(Rect::new(start.into(), (GRIP_LINE_WIDTH_PX, canvas.line_px()).into()), color);
     }

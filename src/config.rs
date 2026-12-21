@@ -115,7 +115,7 @@ impl Default for DesktopSettings {
     fn default() -> Self {
         Self {
             show_icons: true,
-            show_system_monitor: false,
+            show_system_monitor: true,
             icon_px: 40,
             sort_by: "name".to_owned(),
         }

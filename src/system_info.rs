@@ -31,12 +31,26 @@ const DISK_FILE_SYSTEMS: [&str; 9] = ["ext4", "ext3", "btrfs", "xfs", "f2fs", "v
 const PCI_ID_FILES: [&str; 2] = ["/usr/share/hwdata/pci.ids", "/usr/share/misc/pci.ids"];
 /// Field of the process stat line that holds user time, counted after the closing parenthesis.
 const USER_TIME_FIELD: usize = 11;
+/// Field of the process stat line that holds kernel-mode time, right after user time.
+const SYSTEM_TIME_FIELD: usize = 12;
 /// Field of the process stat line that holds the kernel flags, counted after the closing parenthesis.
 const FLAGS_FIELD: usize = 6;
 /// Kernel flag of threads that belong to the kernel itself, which Task Manager does not list.
 const KERNEL_THREAD_FLAG: u64 = 0x0020_0000;
+/// Field of the statm file that holds the pages a process keeps in RAM.
+const RESIDENT_PAGES_FIELD: usize = 1;
+/// The load file starts with the one, five and fifteen minute averages.
+pub const LOAD_AVERAGES: usize = 3;
+/// Field right after the averages that holds running and total processes, such as 2/523.
+const PROCESSES_FIELD: usize = LOAD_AVERAGES;
+/// The route file starts with one line of column names.
+const ROUTE_HEADER_LINES: usize = 1;
+/// Port zero asks the kernel to pick any free port.
+const ANY_PORT: u16 = 0;
+/// The discard port, which nothing listens on and which a UDP connect never sends to.
+const DISCARD_PORT: u16 = 9;
 /// An address from the documentation range that a UDP connect routes without sending a packet.
-const ROUTE_PROBE: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 9);
+const ROUTE_PROBE: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), DISCARD_PORT);
 /// File of a hardware sensor that holds its first temperature in thousandths of a degree.
 const TEMPERATURE_FILE: &str = "temp1_input";
 
@@ -109,7 +123,8 @@ pub struct SystemSample {
     pub network: Option<NetworkLink>,
     pub received_history: Vec<u64>,
     pub sent_history: Vec<u64>,
-    pub load: [f32; 3],
+    /// Average number of runnable processes over one, five and fifteen minutes.
+    pub load: [f32; LOAD_AVERAGES],
     pub process_count: usize,
     pub top_processes: Vec<ProcessUse>,
 }
@@ -201,7 +216,10 @@ impl Sampler {
             _ => 0,
         };
         self.cpus = cpus;
-        let cpu_percent = percents.first().copied().unwrap_or_default();
+        let (cpu_percent, core_percents) = match percents.split_first() {
+            Some((total, cores)) => (*total, cores.to_vec()),
+            None => (0.0, Vec::new()),
+        };
         push_limited(&mut self.cpu_history, cpu_percent);
         let (memory, swap) = parse_memory(&read("/proc/meminfo"));
         let network = self.sample_network();
@@ -217,7 +235,7 @@ impl Sampler {
             identity: self.identity.clone(),
             uptime: parse_uptime(&read("/proc/uptime")),
             cpu_percent,
-            core_percents: percents.into_iter().skip(1).collect(),
+            core_percents,
             cpu_history: self.cpu_history.iter().copied().collect(),
             cpu_mhz: average_cpu_mhz(),
             cpu_celsius: self.cpu_sensor.as_deref().and_then(celsius_from),
@@ -240,14 +258,13 @@ impl Sampler {
         let interface = default_interface(&read("/proc/net/route"))?;
         let (received, sent) = interface_bytes(&read("/proc/net/dev"), &interface)?;
         let now = Instant::now();
-        let rate = |now_bytes: u64, before_bytes: u64, seconds: f64| (now_bytes.saturating_sub(before_bytes) as f64 / seconds) as u64;
-        let rates = match &self.network {
-            Some(before) if before.interface == interface => {
-                let seconds = now.duration_since(before.time).as_secs_f64().max(f64::EPSILON);
-                (rate(received, before.received, seconds), rate(sent, before.sent, seconds))
-            }
-            _ => (0, 0),
-        };
+        let mut received_per_second = 0;
+        let mut sent_per_second = 0;
+        if let Some(before) = self.network.as_ref().filter(|before| before.interface == interface) {
+            let seconds = now.duration_since(before.time).as_secs_f64();
+            received_per_second = bytes_per_second(received.saturating_sub(before.received), seconds);
+            sent_per_second = bytes_per_second(sent.saturating_sub(before.sent), seconds);
+        }
         self.network = Some(NetworkCounters {
             interface: interface.clone(),
             received,
@@ -257,8 +274,8 @@ impl Sampler {
         Some(NetworkLink {
             address: default_route_address(),
             interface,
-            received_per_second: rates.0,
-            sent_per_second: rates.1,
+            received_per_second,
+            sent_per_second,
         })
     }
 
@@ -278,31 +295,47 @@ impl Sampler {
                 continue;
             };
             seen.insert(pid, process.ticks);
-            if let Some(before) = self.processes.get(&pid) {
-                busy.push((process.ticks.saturating_sub(*before), process.ticks, pid, process.name));
+            if let Some(ticks_before) = self.processes.get(&pid) {
+                busy.push(BusyProcess {
+                    recent_ticks: process.ticks.saturating_sub(*ticks_before),
+                    total_ticks: process.ticks,
+                    pid,
+                    name: process.name,
+                });
             }
         }
         self.processes = seen;
-        busy.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+        busy.sort_by(|a, b| b.recent_ticks.cmp(&a.recent_ticks).then(b.total_ticks.cmp(&a.total_ticks)));
         busy.truncate(TOP_PROCESS_COUNT);
+        let ticks_in_sample = elapsed_ticks.max(1) as f32;
         busy.into_iter()
-            .map(|(recent_ticks, _, pid, name)| ProcessUse {
-                name,
-                cpu_percent: recent_ticks as f32 / elapsed_ticks.max(1) as f32 * PERCENT,
-                memory_bytes: resident_pages(pid) * page_bytes,
+            .map(|process| ProcessUse {
+                cpu_percent: process.recent_ticks as f32 / ticks_in_sample * PERCENT,
+                memory_bytes: resident_pages(process.pid) * page_bytes,
+                name: process.name,
             })
             .collect()
     }
 }
 
+/// A process that used the processor since the last sample.
+struct BusyProcess {
+    recent_ticks: u64,
+    /// Processor time since the process started, which orders processes that were equally busy.
+    total_ticks: u64,
+    pid: u32,
+    name: String,
+}
+
+fn bytes_per_second(bytes: u64, seconds: f64) -> u64 {
+    (bytes as f64 / seconds.max(f64::EPSILON)) as u64
+}
+
 /// Returns the memory pages a process holds in RAM.
 fn resident_pages(pid: u32) -> u64 {
     let statm = read(format!("/proc/{pid}/statm"));
-    statm
-        .split_whitespace()
-        .nth(1)
-        .and_then(|pages| pages.parse().ok())
-        .unwrap_or_default()
+    let resident = statm.split_whitespace().nth(RESIDENT_PAGES_FIELD);
+    resident.and_then(|pages| pages.parse().ok()).unwrap_or_default()
 }
 
 fn push_limited<T>(history: &mut VecDeque<T>, value: T) {
@@ -312,6 +345,7 @@ fn push_limited<T>(history: &mut VecDeque<T>, value: T) {
     history.push_back(value);
 }
 
+/// Returns the text of a kernel file, or nothing when this machine does not have it, which hides that part of the monitor.
 fn read(path: impl AsRef<Path>) -> String {
     fs::read_to_string(path).unwrap_or_default()
 }
@@ -363,9 +397,9 @@ fn parse_cpu_times(stat: &str) -> Vec<CpuTimes> {
     stat.lines()
         .take_while(|line| line.starts_with("cpu"))
         .map(|line| {
-            let values: Vec<u64> = line
+            let counters = line.split_once(char::is_whitespace).map_or("", |(_label, counters)| counters);
+            let values: Vec<u64> = counters
                 .split_whitespace()
-                .skip(1)
                 .take(COUNTED_FIELDS)
                 .filter_map(|value| value.parse().ok())
                 .collect();
@@ -405,15 +439,14 @@ fn parse_uptime(uptime: &str) -> Duration {
 }
 
 /// Returns the load averages and the number of processes.
-fn parse_load(loadavg: &str) -> ([f32; 3], usize) {
-    const PROCESSES_FIELD: usize = 3;
+fn parse_load(loadavg: &str) -> ([f32; LOAD_AVERAGES], usize) {
     let fields: Vec<&str> = loadavg.split_whitespace().collect();
-    let average = |index: usize| fields.get(index).and_then(|value| value.parse().ok()).unwrap_or_default();
+    let averages = std::array::from_fn(|index| fields.get(index).and_then(|value| value.parse().ok()).unwrap_or_default());
     let processes = fields
         .get(PROCESSES_FIELD)
         .and_then(|value| value.split_once('/'))
-        .and_then(|(_, total)| total.parse().ok());
-    ([average(0), average(1), average(2)], processes.unwrap_or_default())
+        .and_then(|(_running, total)| total.parse().ok());
+    (averages, processes.unwrap_or_default())
 }
 
 /// The parts of a process stat line the monitor uses.
@@ -433,7 +466,7 @@ fn parse_process_stat(stat: &str) -> Option<ProcessStat> {
     let number = |index: usize| values.get(index)?.parse::<u64>().ok();
     Some(ProcessStat {
         name: name.to_owned(),
-        ticks: number(USER_TIME_FIELD)? + number(USER_TIME_FIELD + 1)?,
+        ticks: number(USER_TIME_FIELD)? + number(SYSTEM_TIME_FIELD)?,
         is_kernel_thread: number(FLAGS_FIELD)? & KERNEL_THREAD_FLAG != 0,
     })
 }
@@ -441,7 +474,7 @@ fn parse_process_stat(stat: &str) -> Option<ProcessStat> {
 /// Returns the interface that carries the default route.
 fn default_interface(routes: &str) -> Option<String> {
     const ANY_DESTINATION: &str = "00000000";
-    routes.lines().skip(1).find_map(|line| {
+    routes.lines().skip(ROUTE_HEADER_LINES).find_map(|line| {
         let mut fields = line.split_whitespace();
         let interface = fields.next()?;
         (fields.next()? == ANY_DESTINATION).then(|| interface.to_owned())
@@ -450,17 +483,18 @@ fn default_interface(routes: &str) -> Option<String> {
 
 /// Returns the bytes an interface received and sent since it came up.
 fn interface_bytes(dev: &str, interface: &str) -> Option<(u64, u64)> {
+    const RECEIVED_FIELD: usize = 0;
     const SENT_FIELD: usize = 8;
     let line = dev
         .lines()
         .find_map(|line| line.trim_start().strip_prefix(interface)?.strip_prefix(':'))?;
     let fields: Vec<u64> = line.split_whitespace().filter_map(|value| value.parse().ok()).collect();
-    Some((*fields.first()?, *fields.get(SENT_FIELD)?))
+    Some((*fields.get(RECEIVED_FIELD)?, *fields.get(SENT_FIELD)?))
 }
 
 /// Returns the address the default route sends from, which a UDP connect finds without sending anything.
 fn default_route_address() -> Option<IpAddr> {
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, ANY_PORT)).ok()?;
     socket.connect(ROUTE_PROBE).ok()?;
     let address = socket.local_addr().ok()?.ip();
     (!address.is_unspecified()).then_some(address)

@@ -16,6 +16,19 @@ pub const BYTES_PER_PIXEL: usize = 4;
 const OPAQUE: u32 = 0xFF00_0000;
 const FULL_COVERAGE: u32 = 255;
 const WHITE: Color = Color(0xFFFFFF);
+const BLACK: Color = Color(0x000000);
+/// Offsets and opacities of the black copies that blur into a soft shadow under text.
+const TEXT_SHADOW: [((i32, i32), u8); 9] = [
+    ((1, 1), 90),
+    ((0, 1), 45),
+    ((2, 1), 45),
+    ((1, 0), 45),
+    ((1, 2), 45),
+    ((0, 0), 20),
+    ((2, 0), 20),
+    ((0, 2), 20),
+    ((2, 2), 20),
+];
 /// Opacity of the light upper half of glass buttons.
 const SHINE_OPACITY: u8 = 40;
 
@@ -487,6 +500,19 @@ impl Canvas {
         }
     }
 
+    /// Draws text with a soft dark shadow, so it stays readable on any wallpaper.
+    pub fn shadowed_text(&mut self, text: &str, rect: Rect, style: TextStyle) {
+        for (offset, opacity) in TEXT_SHADOW {
+            let shadow = TextStyle {
+                color: BLACK,
+                opacity: scaled_opacity(style.opacity, opacity),
+                ..style
+            };
+            self.text(text, Rect::new(rect.loc + Point::from(offset), rect.size), shadow);
+        }
+        self.text(text, rect, style);
+    }
+
     /// Draws text with a soft glow around it so it can be read on glass.
     pub fn glowing_text(&mut self, text: &str, rect: Rect, style: TextStyle, glow: Color) {
         const REACH_PX: i32 = 3;
@@ -675,6 +701,11 @@ fn corner_coverage((x, y): (i32, i32), (width, height): (i32, i32), radius: i32)
 
 pub fn scaled(length: i32, scale: f64) -> i32 {
     (f64::from(length) * scale).round() as i32
+}
+
+/// Returns an opacity made fainter by a second opacity, both from 0 to 255.
+fn scaled_opacity(opacity: u8, by: u8) -> u8 {
+    (u32::from(opacity) * u32::from(by) / FULL_COVERAGE) as u8
 }
 
 /// Returns a rectangle with the same margin removed from every side.
