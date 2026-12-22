@@ -704,14 +704,8 @@ impl KeyboardShortcutsInhibitHandler for Rwm {
 }
 
 impl PointerConstraintsHandler for Rwm {
-    fn new_constraint(&mut self, surface: &WlSurface, pointer: &PointerHandle<Self>) {
-        if pointer.current_focus().as_ref() == Some(surface) {
-            with_pointer_constraint(surface, pointer, |constraint| {
-                if let Some(constraint) = constraint {
-                    constraint.activate();
-                }
-            });
-        }
+    fn new_constraint(&mut self, _surface: &WlSurface, _pointer: &PointerHandle<Self>) {
+        self.update_pointer_constraint();
     }
 
     fn remove_constraint(&mut self, _surface: &WlSurface, pointer: &PointerHandle<Self>, removed: ConstraintRemove) {

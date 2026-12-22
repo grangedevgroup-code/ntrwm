@@ -25,7 +25,7 @@ use smithay::{
     },
     utils::{Logical, Point, SERIAL_COUNTER},
     wayland::{
-        compositor::RegionAttributes,
+        compositor::{RegionAttributes, get_parent},
         keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat,
         pointer_constraints::{PointerConstraint, with_pointer_constraint},
         seat::WaylandFocus,
@@ -97,6 +97,8 @@ pub struct InputState {
     pub hover_timer: Option<RegistrationToken>,
     /// Where a program that locked the pointer wants it afterwards.
     pub cursor_hint: Option<(WlSurface, Point<f64, Logical>)>,
+    /// Set when the window under the pointer may have changed without the pointer moving.
+    pub is_pointer_focus_stale: bool,
     /// Keys the desktop used, so programs do not see them released.
     used_keys: HashSet<Keycode>,
     /// Set while the Super key is down and nothing else was pressed.
@@ -249,7 +251,6 @@ impl Rwm {
             }
         }
         self.pointer_moved(position, event.time());
-        self.activate_pointer_constraint();
     }
 
     /// Returns how far a program lets the pointer move. None means it is locked in place.
@@ -281,6 +282,40 @@ impl Rwm {
         };
         let candidates = [wanted, (wanted.x, start.y).into(), (start.x, wanted.y).into()];
         Some(candidates.into_iter().find(|position| is_allowed(*position)).unwrap_or(start))
+    }
+
+    /// Lets a program hold the pointer only while its window is in use and no menu or dialog is open.
+    pub fn update_pointer_constraint(&mut self) {
+        let Some(surface) = self.pointer.current_focus() else {
+            return;
+        };
+        let is_active = with_pointer_constraint(&surface, &self.pointer, |constraint| {
+            constraint.map(|constraint| constraint.is_active())
+        });
+        match (is_active, self.may_hold_pointer(&surface)) {
+            (Some(true), false) => {
+                self.input.cursor_hint = None;
+                with_pointer_constraint(&surface, &self.pointer, |constraint| {
+                    if let Some(constraint) = constraint {
+                        constraint.deactivate();
+                    }
+                });
+            }
+            (Some(false), true) => self.activate_pointer_constraint(),
+            _ => {}
+        }
+    }
+
+    fn may_hold_pointer(&self, surface: &WlSurface) -> bool {
+        if self.shell.has_popup() || self.shell.has_active_dialog() {
+            return false;
+        }
+        let mut root = surface.clone();
+        while let Some(parent) = get_parent(&root) {
+            root = parent;
+        }
+        let window = self.windows.id_of(&root);
+        window.is_none() || window == self.windows.focused
     }
 
     fn activate_pointer_constraint(&self) {

@@ -410,6 +410,7 @@ impl Rwm {
             }
         }
         self.update_keyboard_focus();
+        self.input.is_pointer_focus_stale = true;
         self.shell.needs_update = true;
     }
 
@@ -455,6 +456,7 @@ impl Rwm {
         for child in children {
             self.space.raise_element(&child.window, false);
         }
+        self.xwayland.match_stacking(&self.space);
         self.queue_redraw_all();
     }
 

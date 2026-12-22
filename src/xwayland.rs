@@ -3,8 +3,8 @@
 use std::{os::unix::io::OwnedFd, process::Stdio};
 
 use smithay::{
-    desktop::Window,
-    input::pointer::CursorIcon,
+    desktop::{Space, Window},
+    input::{Seat, pointer::CursorIcon},
     reexports::wayland_server::{Client, protocol::wl_surface::WlSurface},
     utils::{Logical, Point, Rectangle, Size},
     wayland::{
@@ -18,7 +18,7 @@ use smithay::{
                 clear_primary_selection, current_primary_selection_userdata, request_primary_client_selection, set_primary_selection,
             },
         },
-        xwayland_keyboard_grab::XWaylandKeyboardGrabHandler,
+        xwayland_keyboard_grab::{XWaylandKeyboardGrab, XWaylandKeyboardGrabHandler},
         xwayland_shell::{XWaylandShellHandler, XWaylandShellState},
     },
     xwayland::{
@@ -43,6 +43,16 @@ pub struct Xwayland {
 }
 
 impl Xwayland {
+    /// Orders the X11 windows as they are on the screen, so clicks reach the window that is in front.
+    pub fn match_stacking(&mut self, space: &Space<Window>) {
+        let surfaces: Vec<_> = space.elements().filter_map(Window::x11_surface).collect();
+        if let Some(wm) = &mut self.wm
+            && let Err(error) = wm.update_stacking_order_upwards(surfaces.into_iter())
+        {
+            warn!(%error, "Could not order the X11 windows");
+        }
+    }
+
     pub fn offer_selection(&mut self, target: SelectionTarget, mime_types: Option<Vec<String>>) {
         if let Some(wm) = &mut self.wm
             && let Err(error) = wm.new_selection(target, mime_types)
@@ -153,6 +163,9 @@ impl XWaylandShellHandler for Rwm {
 }
 
 impl XWaylandKeyboardGrabHandler for Rwm {
+    /// Leaves the focus alone because Xwayland already sends grabbed keys to the right X11 program.
+    fn grab(&mut self, _surface: WlSurface, _seat: Seat<Self>, _grab: XWaylandKeyboardGrab<Self>) {}
+
     fn keyboard_focus_for_xsurface(&self, surface: &WlSurface) -> Option<KeyboardFocus> {
         let managed = self.windows.by_surface(surface)?;
         managed.window.x11_surface().cloned().map(KeyboardFocus::X11)

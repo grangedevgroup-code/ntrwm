@@ -334,6 +334,10 @@ impl Rwm {
         self.drop_dead_windows();
         self.space.refresh();
         self.popups.cleanup();
+        if std::mem::take(&mut self.input.is_pointer_focus_stale) {
+            self.refresh_pointer_focus();
+        }
+        self.update_pointer_constraint();
         let outputs: Vec<_> = self.space.outputs().cloned().collect();
         for output in &outputs {
             layer_map_for_output(output).cleanup();
