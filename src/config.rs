@@ -169,20 +169,28 @@ impl Default for Pointer {
 }
 
 impl Config {
-    /// Reads the saved settings. A missing file means defaults, and a broken one is kept but not used.
+    /// Reads the saved settings. A broken file is kept but not used.
     pub fn load() -> Self {
-        let path = config_path();
-        let text = match fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Self::default(),
-            Err(error) => {
-                warn!(?path, %error, "Could not read the settings, using defaults");
-                return Self::default();
-            }
-        };
-        toml::from_str(&text).unwrap_or_else(|error| {
-            warn!(?path, %error, "The settings file has a mistake, using defaults until it is fixed");
+        Self::read().unwrap_or_else(|error| {
+            warn!(error, "Using the default settings");
             Self::default()
+        })
+    }
+
+    /// Reads the saved settings or says what is wrong with the file. A missing file means defaults.
+    pub fn read() -> Result<Self, String> {
+        match fs::read_to_string(config_path()) {
+            Ok(text) => Self::parse(&text),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(format!("The settings file could not be read.\n{error}")),
+        }
+    }
+
+    fn parse(text: &str) -> Result<Self, String> {
+        toml::from_str(text).map_err(|error| {
+            let start = error.span().map_or(0, |span| span.start);
+            let line = text.bytes().take(start).filter(|byte| *byte == b'\n').count() + 1;
+            format!("Line {line} of the settings file has a mistake.\n{}", error.message())
         })
     }
 
@@ -255,6 +263,12 @@ mod tests {
         let config: Config = toml::from_str("theme = \"dark\"\n[pointer]\nspeed = 0.5").unwrap();
         assert_eq!(config.chosen_theme().kind, ThemeKind::Dark);
         assert!(config.pointer.tap_to_click);
+    }
+
+    #[test]
+    fn mistakes_name_their_line() {
+        let error = Config::parse("theme = \"dark\"\nlook = 10\n").unwrap_err();
+        assert!(error.starts_with("Line 2 "), "{error}");
     }
 
     #[test]

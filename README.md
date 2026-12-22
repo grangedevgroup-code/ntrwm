@@ -80,6 +80,7 @@ ntrwm --nested
 | F2, Delete, Ctrl+C, Ctrl+X, Ctrl+V | Rename, delete, copy, cut and paste desktop files |
 | Ctrl+Shift+N, F5 | New folder on the desktop, refresh |
 | Shift+F10 or Menu | Menu of the selected icons |
+| Super+Shift+C | Reload the settings file |
 | Super+L | Lock the screen |
 | Super+1 to Super+9 | Switch to a window on the taskbar |
 | Print | Take a screenshot |
@@ -88,7 +89,7 @@ ntrwm --nested
 
 ## Files
 
-Settings are in `~/.config/ntrwm/config.toml`. The settings dialog writes the same file.
+Settings are in `~/.config/ntrwm/config.toml`. The settings dialog writes the same file. After editing it by hand, press Super+Shift+C to apply it without logging out.
 
 The log of the current session is in `~/.local/state/ntrwm/session.log`. Set `NTRWM_LOG=debug` for more detail.
 

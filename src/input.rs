@@ -794,6 +794,7 @@ fn shortcut(modifiers: &ModifiersState, key: Keysym) -> Option<Action> {
     let action = match (held, key) {
         ((true, false, false, false), _) => return super_shortcut(key),
         ((true, false, false, true), Keysym::s) => Action::Screenshot,
+        ((true, false, false, true), Keysym::c) => Action::ReloadConfig,
         ((true, false, false, true), Keysym::space) => Action::NextKeyboardLayout,
         ((false, true, false, false), Keysym::Escape) => Action::OpenStartMenu,
         ((false, true, false, true), Keysym::Escape) => Action::ToggleSystemMonitor,

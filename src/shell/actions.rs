@@ -1,6 +1,6 @@
 //! Runs the action behind a menu entry, key or button.
 
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use tracing::{debug, error, info, warn};
 
@@ -80,6 +80,7 @@ impl Rwm {
             Action::SortDesktop(order) => self.sort_desktop(order),
             Action::SetIconSize(icon_px) => self.set_icon_size(icon_px),
             Action::ToggleDesktopIcons => self.toggle_desktop_icons(),
+            Action::ReloadConfig => self.reload_config(),
             Action::ToggleSystemMonitor => self.toggle_system_monitor(),
             Action::SetPinned { place, app, is_pinned } => self.set_pinned(place, app, is_pinned),
             action => self.perform_setting(action),
@@ -197,6 +198,22 @@ impl Rwm {
         }
         let old = std::mem::replace(&mut self.config, config);
         self.save_config();
+        self.apply_changes_since(&old);
+    }
+
+    /// Applies the settings file again after it was edited. A file with a mistake changes nothing.
+    fn reload_config(&mut self) {
+        match Config::read() {
+            Ok(config) => {
+                let old = std::mem::replace(&mut self.config, config);
+                self.apply_changes_since(&old);
+                self.notify("Settings", "The settings were reloaded.".to_owned());
+            }
+            Err(error) => self.show_message("error", "Settings", &error),
+        }
+    }
+
+    fn apply_changes_since(&mut self, old: &Config) {
         let theme = self.config.chosen_theme();
         let side = self.config.chosen_taskbar_side();
         if theme != self.theme() || side != self.shell.painter.taskbar_side {
@@ -212,12 +229,12 @@ impl Rwm {
         if old.pointer != self.config.pointer {
             self.backend.apply_pointer_settings(&self.config.pointer);
         }
-        let changed_screens: Vec<String> = self
-            .config
-            .displays
-            .iter()
-            .filter(|(name, display)| old.displays.get(*name) != Some(display))
-            .map(|(name, _)| name.clone())
+        let displays = &self.config.displays;
+        let changed_screens: BTreeSet<String> = displays
+            .keys()
+            .chain(old.displays.keys())
+            .filter(|name| displays.get(*name) != old.displays.get(*name))
+            .cloned()
             .collect();
         for name in changed_screens {
             self.apply_display_settings(&name);

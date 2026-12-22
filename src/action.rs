@@ -111,6 +111,8 @@ pub enum Action {
     SetIconSize(i32),
     ToggleDesktopIcons,
     ToggleSystemMonitor,
+    /// Reads the settings file again.
+    ReloadConfig,
     SetPinned {
         place: PinPlace,
         app: String,
